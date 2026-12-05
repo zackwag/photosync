@@ -9,14 +9,17 @@ public protocol PhotoReading: Sendable {
     func albumAssetIDs(albumID: String) throws -> Set<String>
     /// Returns the image data and file extension for an asset.
     func imageData(assetID: String) throws -> (data: Data, ext: String)
-    /// Lists all user albums.
-    func albums() throws -> [(id: String, title: String)]
+    /// Lists all user albums, with whether each is a Shared Album and how many photos it holds.
+    func albums() throws -> [(id: String, title: String, shared: Bool, photoCount: Int)]
+    /// Creates a regular album and returns its ID. PhotoKit can't create Shared Albums.
+    func createAlbum(title: String) throws -> String
 }
 
 public enum PhotoReaderError: Error, LocalizedError, Equatable {
     case albumNotFound(String)
     case assetNotFound(String)
     case exportFailed(String)
+    case createAlbumFailed(String)
     case accessDenied
     case accessLimited
     case accessNotDetermined
@@ -26,6 +29,7 @@ public enum PhotoReaderError: Error, LocalizedError, Equatable {
         case .albumNotFound(let id): "album not found: \(id)"
         case .assetNotFound(let id): "asset not found: \(id)"
         case .exportFailed(let msg): "photo export failed: \(msg)"
+        case .createAlbumFailed(let msg): "couldn't create album: \(msg)"
         case .accessDenied: "Photos access denied. Turn it on in System Settings > Privacy & Security > Photos, for PhotoSync (the daemon) or your terminal app (commands run from a terminal)"
         case .accessLimited: "PhotoSync has limited Photos access, so albums would look partly empty. Choose Full Access in System Settings > Privacy & Security > Photos"
         case .accessNotDetermined: "Photos access hasn't been granted yet. Run `photosync config` or `photosync sync` to get the prompt"
@@ -36,7 +40,7 @@ public enum PhotoReaderError: Error, LocalizedError, Equatable {
     public var isAccessError: Bool {
         switch self {
         case .accessDenied, .accessLimited, .accessNotDetermined: true
-        case .albumNotFound, .assetNotFound, .exportFailed: false
+        case .albumNotFound, .assetNotFound, .exportFailed, .createAlbumFailed: false
         }
     }
 }

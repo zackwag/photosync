@@ -19,18 +19,33 @@ struct ConfigCommand: AsyncParsableCommand {
 
         // Select album
         try await reader.requestAccess()
-        let albumList = try reader.albums()
-        guard !albumList.isEmpty else {
-            print("No photo albums found. Create one in Photos first.")
-            return
-        }
-        print("Photo albums:\n")
-        for (i, album) in albumList.enumerated() {
-            print("  \(i + 1). \(album.title)")
+        let allAlbums = try reader.albums()
+        let myAlbums = allAlbums.filter { !$0.shared }
+        let sharedAlbums = allAlbums.filter { $0.shared }
+        // Numbered in display order: 1 is "create", then my albums, then shared albums.
+        let albumList = myAlbums + sharedAlbums
+        print("Create New\n")
+        print("  1. Create a new album")
+        for (heading, section, offset) in [("My Albums", myAlbums, 2), ("Shared Albums", sharedAlbums, 2 + myAlbums.count)] {
+            print("\n\(heading)\n")
+            if section.isEmpty {
+                print("  (none)")
+            }
+            for (i, album) in section.enumerated() {
+                let photos = album.photoCount == 1 ? "1 photo" : "\(album.photoCount) photos"
+                print("  \(offset + i). \(album.title) (\(photos))")
+            }
         }
         print()
-        let albumIndex = try readSelection(prompt: "Select album", max: albumList.count)
-        let album = albumList[albumIndex]
+        let albumIndex = try readSelection(prompt: "Select album", min: 1, max: albumList.count + 1)
+        let album: (id: String, title: String)
+        if albumIndex == 1 {
+            let title = try readAlbumName()
+            album = (id: try reader.createAlbum(title: title), title: title)
+            print("Created album \(title).")
+        } else {
+            album = (id: albumList[albumIndex - 2].id, title: albumList[albumIndex - 2].title)
+        }
 
         // Ensure credentials
         let creds: SkylightCredentials
@@ -53,22 +68,39 @@ struct ConfigCommand: AsyncParsableCommand {
             print("  \(i + 1). \(frame.name)")
         }
         print()
-        let frameIndex = try readSelection(prompt: "Select frame", max: frames.count)
-        let frame = frames[frameIndex]
+        let frameIndex = try readSelection(prompt: "Select frame", min: 1, max: frames.count)
+        let frame = frames[frameIndex - 1]
 
         let config = SyncConfig(albumID: album.id, albumTitle: album.title, frameID: frame.id, frameName: frame.name)
         try SyncConfig.save(config, to: Paths.configURL)
         print("\nConfig saved: \(album.title) -> \(frame.name)")
     }
 
-    private func readSelection(prompt: String, max: Int) throws -> Int {
+    private func readSelection(prompt: String, min: Int, max: Int) throws -> Int {
         while true {
-            print("\(prompt) [1-\(max)]: ", terminator: "")
-            guard let line = readLine(strippingNewline: true), let n = Int(line), n >= 1, n <= max else {
+            print("\(prompt) [\(min)-\(max)]: ", terminator: "")
+            guard let line = readLine(strippingNewline: true) else {
+                throw ValidationError("no input provided")
+            }
+            guard let n = Int(line), n >= min, n <= max else {
                 print("Invalid selection. Try again.")
                 continue
             }
-            return n - 1
+            return n
+        }
+    }
+
+    private func readAlbumName() throws -> String {
+        while true {
+            print("Album name: ", terminator: "")
+            guard let line = readLine(strippingNewline: true) else {
+                throw ValidationError("no input provided")
+            }
+            let name = line.trimmingCharacters(in: .whitespaces)
+            if !name.isEmpty {
+                return name
+            }
+            print("Album name can't be empty.")
         }
     }
 }
