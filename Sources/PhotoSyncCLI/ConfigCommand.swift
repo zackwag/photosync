@@ -19,22 +19,32 @@ struct ConfigCommand: AsyncParsableCommand {
 
         // Select album
         try await reader.requestAccess()
-        let albumList = try reader.albums()
-        print("Photo albums:\n")
-        print("  0. Create a new album")
-        for (i, album) in albumList.enumerated() {
-            let photos = album.photoCount == 1 ? "1 photo" : "\(album.photoCount) photos"
-            print("  \(i + 1). \(album.title) (\(album.shared ? "shared, " : "")\(photos))")
+        let allAlbums = try reader.albums()
+        let myAlbums = allAlbums.filter { !$0.shared }
+        let sharedAlbums = allAlbums.filter { $0.shared }
+        // Numbered in display order: 1 is "create", then my albums, then shared albums.
+        let albumList = myAlbums + sharedAlbums
+        print("Create New\n")
+        print("  1. Create a new album")
+        for (heading, section, offset) in [("My Albums", myAlbums, 2), ("Shared Albums", sharedAlbums, 2 + myAlbums.count)] {
+            print("\n\(heading)\n")
+            if section.isEmpty {
+                print("  (none)")
+            }
+            for (i, album) in section.enumerated() {
+                let photos = album.photoCount == 1 ? "1 photo" : "\(album.photoCount) photos"
+                print("  \(offset + i). \(album.title) (\(photos))")
+            }
         }
         print()
-        let albumIndex = try readSelection(prompt: "Select album", min: 0, max: albumList.count)
+        let albumIndex = try readSelection(prompt: "Select album", min: 1, max: albumList.count + 1)
         let album: (id: String, title: String)
-        if albumIndex == 0 {
+        if albumIndex == 1 {
             let title = try readAlbumName()
             album = (id: try reader.createAlbum(title: title), title: title)
             print("Created album \(title).")
         } else {
-            album = (id: albumList[albumIndex - 1].id, title: albumList[albumIndex - 1].title)
+            album = (id: albumList[albumIndex - 2].id, title: albumList[albumIndex - 2].title)
         }
 
         // Ensure credentials
