@@ -173,6 +173,9 @@ Same pipeline as remindersync:
 - Homebrew cask in `zackwag/homebrew-tap`.
 - release-please for versioning and changelog.
 - GitHub Actions: build arm64 binary, sign, notarize, upload to release, update cask.
+- The app's version comes from the release tag: `packaging/Info.plist` holds a `__VERSION__` placeholder that `scripts/build-app.sh -v` fills in. Local builds without `-v` report `0.0.0`.
+- The cask update goes through a PR on the tap, because the tap's `main` requires the `Conventional Commits` check. The workflow waits for the tap's checks and squash-merges it, or leaves it open if a check fails.
+- Secrets, named the same as remindersync's: `CERTIFICATE_P12`, `CERTIFICATE_PASSWORD`, `KEYCHAIN_PASSWORD`, `APPLE_ID`, `APPLE_APP_PASSWORD`, `TEAM_ID`, `HOMEBREW_TAP_TOKEN`, and `RELEASE_PLEASE_TOKEN` for release-please.
 
 ## Build order
 

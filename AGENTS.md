@@ -21,6 +21,7 @@ swift build
 swift run PhotoSyncCLI <command>
 scripts/build-app.sh                    # ad-hoc signed PhotoSync.app in dist/
 scripts/build-app.sh -s "Developer ID Application"  # Developer ID signed
+scripts/build-app.sh -v 1.2.3 -s "Developer ID Application"  # release build, version stamped into Info.plist
 ```
 
 The Photos permission (TCC) is checked against the binary's code signature. A plain `swift build` is signed ad hoc, so every new build triggers the Photos prompt again. To avoid this, build with the Developer ID and run from `~/Applications`.
