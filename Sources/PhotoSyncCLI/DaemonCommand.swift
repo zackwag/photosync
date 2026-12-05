@@ -39,6 +39,10 @@ struct DaemonCommand: AsyncParsableCommand {
         let interval = TimeInterval(config.pollInterval)
         let binaryPath = ProcessInfo.processInfo.arguments[0]
 
+        // launchd points stdout at daemon.log, and a file gets block buffering,
+        // so without this nothing reaches the log until about 4 KB pile up.
+        setvbuf(stdout, nil, _IOLBF, 0)
+
         print("[\(Self.timestamp())] daemon started, polling every \(config.pollInterval)s")
 
         // A launchd agent gets its own Photos grant, separate from the
