@@ -16,7 +16,7 @@ Or download `PhotoSync.zip` from [Releases](https://github.com/zackwag/photosync
 
 ```sh
 photosync login    # authenticate with Skylight
-photosync config   # pick an album and a frame
+photosync config   # pick or create an album, then pick a frame
 photosync sync --dry-run   # preview
 photosync sync     # run it
 photosync install  # start the background daemon

@@ -21,6 +21,24 @@ public final class PhotoKitReader: PhotoReading, @unchecked Sendable {
         return result
     }
 
+    public func createAlbum(title: String) throws -> String {
+        try checkAccess()
+        // performChangesAndWait runs the block before returning, so the write can't race.
+        nonisolated(unsafe) var albumID: String?
+        do {
+            try PHPhotoLibrary.shared().performChangesAndWait {
+                albumID = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
+                    .placeholderForCreatedAssetCollection.localIdentifier
+            }
+        } catch {
+            throw PhotoReaderError.createAlbumFailed(error.localizedDescription)
+        }
+        guard let albumID else {
+            throw PhotoReaderError.createAlbumFailed("Photos returned no album ID")
+        }
+        return albumID
+    }
+
     public func albumAssetIDs(albumID: String) throws -> Set<String> {
         try checkAccess()
         guard let collection = fetchAlbum(id: albumID) else {
