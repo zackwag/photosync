@@ -9,8 +9,8 @@ public protocol PhotoReading: Sendable {
     func albumAssetIDs(albumID: String) throws -> Set<String>
     /// Returns the image data and file extension for an asset.
     func imageData(assetID: String) throws -> (data: Data, ext: String)
-    /// Lists all user albums.
-    func albums() throws -> [(id: String, title: String)]
+    /// Lists all user albums, with whether each is a Shared Album and how many photos it holds.
+    func albums() throws -> [(id: String, title: String, shared: Bool, photoCount: Int)]
 }
 
 public enum PhotoReaderError: Error, LocalizedError, Equatable {

@@ -89,7 +89,7 @@ JSON rather than TOML: Swift has built-in `Codable`/`JSONDecoder`, so no third-p
 
 `photosync config` walks through:
 
-1. List Photo Albums via PhotoKit, let the user pick one.
+1. List Photo Albums via PhotoKit, let the user pick one. Each entry shows its photo count and whether it's a Shared Album, since album titles aren't unique.
 2. If not logged in to Skylight, run the OAuth login inline (open browser, paste code).
 3. List frames via `GET /api/frames`, let the user pick one.
 4. Save.

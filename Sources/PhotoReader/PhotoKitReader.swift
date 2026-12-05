@@ -6,12 +6,17 @@ import Photos
 public final class PhotoKitReader: PhotoReading, @unchecked Sendable {
     public init() {}
 
-    public func albums() throws -> [(id: String, title: String)] {
+    public func albums() throws -> [(id: String, title: String, shared: Bool, photoCount: Int)] {
         try checkAccess()
-        var result: [(id: String, title: String)] = []
+        var result: [(id: String, title: String, shared: Bool, photoCount: Int)] = []
         let collections = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
         collections.enumerateObjects { collection, _, _ in
-            result.append((id: collection.localIdentifier, title: collection.localizedTitle ?? "(untitled)"))
+            result.append((
+                id: collection.localIdentifier,
+                title: collection.localizedTitle ?? "(untitled)",
+                shared: collection.assetCollectionSubtype == .albumCloudShared,
+                photoCount: PHAsset.fetchAssets(in: collection, options: Self.imagesOnly()).count
+            ))
         }
         return result
     }
@@ -21,9 +26,7 @@ public final class PhotoKitReader: PhotoReading, @unchecked Sendable {
         guard let collection = fetchAlbum(id: albumID) else {
             throw PhotoReaderError.albumNotFound(albumID)
         }
-        let opts = PHFetchOptions()
-        opts.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
-        let assets = PHAsset.fetchAssets(in: collection, options: opts)
+        let assets = PHAsset.fetchAssets(in: collection, options: Self.imagesOnly())
         var ids = Set<String>()
         assets.enumerateObjects { asset, _, _ in
             ids.insert(asset.localIdentifier)
@@ -72,6 +75,13 @@ public final class PhotoKitReader: PhotoReading, @unchecked Sendable {
 
     private func fetchAlbum(id: String) -> PHAssetCollection? {
         PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject
+    }
+
+    /// Fetch options limited to images, since only photos are synced.
+    private static func imagesOnly() -> PHFetchOptions {
+        let opts = PHFetchOptions()
+        opts.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
+        return opts
     }
 
     public func requestAccess() async throws {

@@ -26,7 +26,8 @@ struct ConfigCommand: AsyncParsableCommand {
         }
         print("Photo albums:\n")
         for (i, album) in albumList.enumerated() {
-            print("  \(i + 1). \(album.title)")
+            let photos = album.photoCount == 1 ? "1 photo" : "\(album.photoCount) photos"
+            print("  \(i + 1). \(album.title) (\(album.shared ? "shared, " : "")\(photos))")
         }
         print()
         let albumIndex = try readSelection(prompt: "Select album", max: albumList.count)
