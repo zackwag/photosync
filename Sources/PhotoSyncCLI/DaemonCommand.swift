@@ -39,6 +39,10 @@ struct DaemonCommand: AsyncParsableCommand {
         let interval = TimeInterval(config.pollInterval)
         let binaryPath = ProcessInfo.processInfo.arguments[0]
 
+        // launchd points stdout at daemon.log, and a file gets block buffering,
+        // so without this nothing reaches the log until about 4 KB pile up.
+        setvbuf(stdout, nil, _IOLBF, 0)
+
         print("[\(Self.timestamp())] daemon started, polling every \(config.pollInterval)s")
 
         // A launchd agent gets its own Photos grant, separate from the
@@ -52,16 +56,30 @@ struct DaemonCommand: AsyncParsableCommand {
             print("[\(Self.timestamp())] \(error.localizedDescription)")
         }
 
+        // Each element wakes the loop for one sync. Buffering only the newest
+        // collapses changes that arrive mid-sync into a single follow-up sync.
+        let (wakeups, wake) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        wake.yield() // sync once at startup
+
         #if canImport(Photos)
-        // Register for photo library changes.
         let observer = ChangeObserver(debounceInterval: 2.0) {
             print("[\(DaemonCommand.timestamp())] photo library changed, triggering sync")
+            wake.yield()
         }
         _ = observer // keep alive
         #endif
 
+        // Poll as a fallback in case a change notification is missed.
+        let ticker = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(interval))
+                wake.yield()
+            }
+        }
+        defer { ticker.cancel() }
+
         // Run the main sync loop.
-        while !Task.isCancelled {
+        for await _ in wakeups {
             LogRotation.rotateIfNeeded(logPath: Paths.logURL.path)
 
             do {
@@ -88,8 +106,6 @@ struct DaemonCommand: AsyncParsableCommand {
                 print("[\(Self.timestamp())] binary changed, exiting for relaunch")
                 throw ExitCode(1)
             }
-
-            try await Task.sleep(for: .seconds(interval))
         }
     }
 
