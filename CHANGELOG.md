@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.3](https://github.com/zackwag/photosync/compare/v0.2.2...v0.2.3) (2026-12-06)
+
+
+### Bug Fixes
+
+* **daemon:** skip a photo that fails to upload instead of stopping the sync ([#17](https://github.com/zackwag/photosync/issues/17)) ([cdc4d98](https://github.com/zackwag/photosync/commit/cdc4d98f33450120ab0866aa3faef6e0b659fc16))
+
 ## [0.2.2](https://github.com/zackwag/photosync/compare/v0.2.1...v0.2.2) (2026-12-06)
 
 
