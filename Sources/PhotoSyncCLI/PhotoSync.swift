@@ -1,7 +1,21 @@
 import ArgumentParser
 import Foundation
 
+/// The entry point. Swift's async `main` exits the process as soon as the main run loop stops,
+/// and AppKit stops it while PhotosUI's shared album window is open, so this restarts it instead.
 @main
+enum Entry {
+    static func main() {
+        Task {
+            await PhotoSync.main()
+            exit(0)
+        }
+        while true {
+            CFRunLoopRun()
+        }
+    }
+}
+
 struct PhotoSync: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "photosync",

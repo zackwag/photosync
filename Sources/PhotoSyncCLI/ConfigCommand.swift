@@ -1,4 +1,5 @@
 import ArgumentParser
+import AppKit
 import Foundation
 import SkylightClient
 import Config
@@ -22,11 +23,12 @@ struct ConfigCommand: AsyncParsableCommand {
         let allAlbums = try reader.albums()
         let myAlbums = allAlbums.filter { !$0.shared }
         let sharedAlbums = allAlbums.filter { $0.shared }
-        // Numbered in display order: 1 is "create", then my albums, then shared albums.
+        // Numbered in display order: 1 and 2 create, then my albums, then shared albums.
         let albumList = myAlbums + sharedAlbums
         print("Create New\n")
         print("  1. Create a new album")
-        for (heading, section, offset) in [("My Albums", myAlbums, 2), ("Shared Albums", sharedAlbums, 2 + myAlbums.count)] {
+        print("  2. Create a new shared album")
+        for (heading, section, offset) in [("My Albums", myAlbums, 3), ("Shared Albums", sharedAlbums, 3 + myAlbums.count)] {
             print("\n\(heading)\n")
             if section.isEmpty {
                 print("  (none)")
@@ -36,14 +38,17 @@ struct ConfigCommand: AsyncParsableCommand {
             }
         }
         print()
-        let albumIndex = try readSelection(prompt: "Select album", min: 1, max: albumList.count + 1)
+        let albumIndex = try readSelection(prompt: "Select album", min: 1, max: albumList.count + 2)
         let album: (id: String, title: String)
         if albumIndex == 1 {
             let title = try readAlbumName()
             album = (id: try reader.createAlbum(title: title), title: title)
             print("Created album \(title).")
+        } else if albumIndex == 2 {
+            album = try await createSharedAlbum(reader: reader, existing: Set(sharedAlbums.map(\.id)))
+            print("Created shared album \(album.title).")
         } else {
-            album = (id: albumList[albumIndex - 2].id, title: albumList[albumIndex - 2].title)
+            album = (id: albumList[albumIndex - 3].id, title: albumList[albumIndex - 3].title)
         }
 
         // Ensure credentials
@@ -76,6 +81,34 @@ struct ConfigCommand: AsyncParsableCommand {
         // The frames API doesn't say which devices are calendars, so this goes to everyone.
         print("If \(frame.name) is a Skylight Calendar, turn off its new-photo notifications on the device,")
         print("or every synced photo pops up a notification on the calendar.")
+    }
+
+    /// Creates a shared album through Photos' own creation sheet, which needs macOS 27.
+    /// On older systems, sends the user to Photos and exits.
+    private func createSharedAlbum(reader: PhotoReading, existing: Set<String>) async throws -> (id: String, title: String) {
+        guard #available(macOS 27, *) else {
+            print("\nCreating shared albums here needs macOS 27. Create it in Photos with File > New Shared Album,")
+            print("then run `photosync config` again and pick it under Shared Albums.")
+            NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Photos.app"))
+            throw ExitCode.failure
+        }
+        print("\nFinish creating the album in the window that opened.")
+        guard let identifier = try await PhotoSyncCLI.createSharedAlbum() else {
+            print("No shared album created.")
+            throw ExitCode.failure
+        }
+        // Photos lists the new album asynchronously, so give it a few seconds. The identifier Photos
+        // reports may not be a PhotoKit local identifier, so also accept whichever shared album is new.
+        for _ in 0..<10 {
+            let shared = try reader.albums().filter(\.shared)
+            if let created = shared.first(where: { $0.id == identifier }) ?? shared.first(where: { !existing.contains($0.id) }) {
+                return (id: created.id, title: created.title)
+            }
+            try await Task.sleep(for: .seconds(1))
+        }
+        print("Created the shared album, but Photos hasn't listed it yet.")
+        print("Run `photosync config` again and pick it under Shared Albums.")
+        throw ExitCode.failure
     }
 
     private func readSelection(prompt: String, min: Int, max: Int) throws -> Int {

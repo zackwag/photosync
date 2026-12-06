@@ -16,7 +16,7 @@ Or download `PhotoSync.zip` from [Releases](https://github.com/zackwag/photosync
 
 ```sh
 photosync login    # authenticate with Skylight
-photosync config   # pick or create an album, then pick a frame
+photosync config   # pick or create an album (regular or shared), then pick a frame
 photosync sync --dry-run   # preview
 photosync sync     # run it
 photosync install  # start the background daemon
@@ -57,7 +57,7 @@ The daemon polls the photo album and compares it against a local SQLite state da
 
 ## Building from source
 
-Requires macOS 26+ on Apple silicon and Xcode command line tools.
+Requires macOS 26+ on Apple silicon, and Xcode 27 to build. Creating a shared album from `config` needs macOS 27; on macOS 26, create it in Photos and pick it in `config`.
 
 ```sh
 swift build
