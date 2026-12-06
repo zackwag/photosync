@@ -78,7 +78,8 @@ struct ConfigCommand: AsyncParsableCommand {
 
         // Sync deletes whatever it uploaded that isn't in the album, so switching albums removes
         // everything synced from the old one, and the mass-delete limit lets a small album through.
-        if let current = try? SyncConfig.load(from: Paths.configURL), current.albumID != album.id {
+        let current = try? SyncConfig.load(from: Paths.configURL)
+        if let current, current.albumID != album.id {
             let synced = try StateStore(path: Paths.stateURL.path).listAll().count
             if synced > 0 {
                 print("\nSwitching from \(current.albumTitle) to \(album.title) removes the \(photos(synced)) PhotoSync")
@@ -93,6 +94,9 @@ struct ConfigCommand: AsyncParsableCommand {
         let config = SyncConfig(albumID: album.id, albumTitle: album.title, frameID: frame.id, frameName: frame.name)
         try SyncConfig.save(config, to: Paths.configURL)
         print("\nConfig saved: \(album.title) -> \(frame.name)")
+        if current?.albumID != album.id || current?.frameID != frame.id {
+            try restartDaemon()
+        }
         // The frames API doesn't say which devices are calendars, so this goes to everyone.
         print("If \(frame.name) is a Skylight Calendar, turn off its new-photo notifications on the device,")
         print("or every synced photo pops up a notification on the calendar.")
@@ -137,6 +141,21 @@ struct ConfigCommand: AsyncParsableCommand {
                 continue
             }
             return n
+        }
+    }
+
+    /// Restarts the daemon, if installed, since it reads the config only at startup and would
+    /// otherwise keep syncing the old album until the next reboot or upgrade.
+    private func restartDaemon() throws {
+        guard FileManager.default.fileExists(atPath: Launchd.plistURL.path) else {
+            return
+        }
+        let result = try shell("launchctl", "kickstart", "-k", "gui/\(getuid())/\(Launchd.label)")
+        if result.status == 0 {
+            print("Restarted the daemon so it syncs the new config.")
+        } else {
+            print("Couldn't restart the daemon: \(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            print("Restart it with `launchctl kickstart -k gui/$(id -u)/\(Launchd.label)` so it picks up the new config.")
         }
     }
 

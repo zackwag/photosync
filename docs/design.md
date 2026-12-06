@@ -93,7 +93,8 @@ JSON rather than TOML: Swift has built-in `Codable`/`JSONDecoder`, so no third-p
 2. If not logged in to Skylight, stop and tell the user to run `photosync login` first.
 3. List frames via `GET /api/frames`, let the user pick one.
 4. If this switches albums and PhotoSync has already synced photos, warn and ask before saving (default no). The next sync deletes everything uploaded from the old album, since it's no longer in the album being synced, and the mass-delete limit (`max(5, 25%)`) lets a small album through.
-5. Save, then recommend turning off new-photo notifications if the frame is a Skylight Calendar. The frames API doesn't distinguish calendars from frames, so the tip prints for every frame.
+5. Save. If the album or frame changed and the daemon is installed, restart it with `launchctl kickstart -k`, since it reads the config only at startup and would otherwise keep syncing the old album until the next reboot or upgrade, then apply the switch (and its deletes) unattended.
+6. Recommend turning off new-photo notifications if the frame is a Skylight Calendar. The frames API doesn't distinguish calendars from frames, so the tip prints for every frame.
 
 Credentials (Skylight access + refresh token, device fingerprint) go in the Keychain under service `photosync`.
 
