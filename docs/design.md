@@ -180,6 +180,7 @@ Same pipeline as remindersync:
 - GitHub Actions: build arm64 binary, sign, notarize, upload to release, update cask.
 - The app's version comes from the release tag: `packaging/Info.plist` holds a `__VERSION__` placeholder that `scripts/build-app.sh -v` fills in. Local builds without `-v` report `0.0.0`.
 - The cask update goes through a PR on the tap, because the tap's `main` requires the `Conventional Commits` check. The workflow waits for the tap's checks and squash-merges it, or leaves it open if a check fails.
+- The icon is drawn in code by `packaging/make-icon.swift`, and `scripts/make-icon.sh` regenerates `packaging/AppIcon.icns` (bundled by `build-app.sh`) and `AppIcon.png` from it, so changing the icon is a code change rather than an image edit. It matches remindersync's layout (sync arrows around a centre symbol) in warm colors. Even as an `LSUIElement` app, the icon shows in Login Items, the Photos permission prompt, notifications, and the Dock while the shared album window is open.
 - Secrets, named the same as remindersync's: `CERTIFICATE_P12`, `CERTIFICATE_PASSWORD`, `KEYCHAIN_PASSWORD`, `APPLE_ID`, `APPLE_APP_PASSWORD`, `TEAM_ID`, `HOMEBREW_TAP_TOKEN`, and `RELEASE_PLEASE_TOKEN` for release-please.
 
 ## Build order
