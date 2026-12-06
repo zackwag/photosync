@@ -4,6 +4,7 @@ import Foundation
 import SkylightClient
 import Config
 import PhotoReader
+import State
 
 struct ConfigCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -75,9 +76,27 @@ struct ConfigCommand: AsyncParsableCommand {
         let frameIndex = try readSelection(prompt: "Select frame", min: 1, max: frames.count)
         let frame = frames[frameIndex - 1]
 
+        // Sync deletes whatever it uploaded that isn't in the album, so switching albums removes
+        // everything synced from the old one, and the mass-delete limit lets a small album through.
+        let current = try? SyncConfig.load(from: Paths.configURL)
+        if let current, current.albumID != album.id {
+            let synced = try StateStore(path: Paths.stateURL.path).listAll().count
+            if synced > 0 {
+                print("\nSwitching from \(current.albumTitle) to \(album.title) removes the \(photos(synced)) PhotoSync")
+                print("uploaded from \(current.albumTitle) from \(current.frameName) on the next sync.")
+                guard try readConfirmation("Switch albums?") else {
+                    print("Config not changed.")
+                    return
+                }
+            }
+        }
+
         let config = SyncConfig(albumID: album.id, albumTitle: album.title, frameID: frame.id, frameName: frame.name)
         try SyncConfig.save(config, to: Paths.configURL)
         print("\nConfig saved: \(album.title) -> \(frame.name)")
+        if current?.albumID != album.id || current?.frameID != frame.id {
+            try restartDaemon()
+        }
         // The frames API doesn't say which devices are calendars, so this goes to everyone.
         print("If \(frame.name) is a Skylight Calendar, turn off its new-photo notifications on the device,")
         print("or every synced photo pops up a notification on the calendar.")
@@ -123,6 +142,30 @@ struct ConfigCommand: AsyncParsableCommand {
             }
             return n
         }
+    }
+
+    /// Restarts the daemon, if installed, since it reads the config only at startup and would
+    /// otherwise keep syncing the old album until the next reboot or upgrade.
+    private func restartDaemon() throws {
+        guard FileManager.default.fileExists(atPath: Launchd.plistURL.path) else {
+            return
+        }
+        let result = try shell("launchctl", "kickstart", "-k", "gui/\(getuid())/\(Launchd.label)")
+        if result.status == 0 {
+            print("Restarted the daemon so it syncs the new config.")
+        } else {
+            print("Couldn't restart the daemon: \(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            print("Restart it with `launchctl kickstart -k gui/$(id -u)/\(Launchd.label)` so it picks up the new config.")
+        }
+    }
+
+    /// Asks a yes/no question, defaulting to no.
+    private func readConfirmation(_ prompt: String) throws -> Bool {
+        print("\(prompt) [y/N]: ", terminator: "")
+        guard let line = readLine(strippingNewline: true) else {
+            throw ValidationError("no input provided")
+        }
+        return ["y", "yes"].contains(line.trimmingCharacters(in: .whitespaces).lowercased())
     }
 
     private func readAlbumName() throws -> String {
