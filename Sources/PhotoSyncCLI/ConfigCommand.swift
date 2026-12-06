@@ -93,7 +93,7 @@ struct ConfigCommand: AsyncParsableCommand {
             throw ExitCode.failure
         }
         print("\nFinish creating the album in the window that opened.")
-        guard let identifier = try await MainActor.run(body: { try PhotoSyncCLI.createSharedAlbum() }) else {
+        guard let identifier = try await PhotoSyncCLI.createSharedAlbum() else {
             print("No shared album created.")
             throw ExitCode.failure
         }

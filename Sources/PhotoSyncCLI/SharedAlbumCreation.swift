@@ -3,11 +3,11 @@ import AppKit
 import Photos
 import PhotosUI
 
-/// Shows Photos' shared album creation sheet in a window and blocks until it finishes.
+/// Shows Photos' shared album creation sheet in a window and waits until it finishes.
 /// Returns the identifier Photos reports for the new album, or nil if the user cancelled.
 @available(macOS 27, *)
 @MainActor
-func createSharedAlbum() throws -> String? {
+func createSharedAlbum() async throws -> String? {
     let app = NSApplication.shared
     // A command-line process has no Dock icon or menu bar by default, so it can't bring a window forward.
     app.setActivationPolicy(.regular)
@@ -23,8 +23,17 @@ func createSharedAlbum() throws -> String? {
     window.delegate = delegate
     window.center()
     window.makeKeyAndOrderFront(nil)
+    app.finishLaunching()
     app.activate()
-    app.run() // returns once the delegate stops the app
+    // Not app.run(): this runs as a main-actor job, and while one is running the main dispatch
+    // queue can't drain, so PhotosUI's main-queue work never runs and the window stays blank.
+    // Handling one event at a time and yielding between them gives the main queue its turns.
+    while !delegate.finished {
+        if let event = app.nextEvent(matching: .any, until: .now.addingTimeInterval(0.05), inMode: .default, dequeue: true) {
+            app.sendEvent(event)
+        }
+        await Task.yield()
+    }
     window.delegate = nil
     window.close()
 
@@ -39,6 +48,7 @@ func createSharedAlbum() throws -> String? {
 @MainActor
 private final class SharedAlbumCreationDelegate: NSObject, @preconcurrency PHSharedAlbumCreationViewController.Delegate, NSWindowDelegate {
     var error: Error?
+    var finished = false
 
     func sharedAlbumCreationViewController(
         _ creationViewController: PHSharedAlbumCreationViewController, didCompleteWithError error: Error?
@@ -53,14 +63,7 @@ private final class SharedAlbumCreationDelegate: NSObject, @preconcurrency PHSha
     }
 
     private func stop() {
-        NSApp.stop(nil)
-        // stop(_:) only takes effect after the run loop handles another event, so post one.
-        if let event = NSEvent.otherEvent(
-            with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0
-        ) {
-            NSApp.postEvent(event, atStart: true)
-        }
+        finished = true
     }
 }
 #endif
