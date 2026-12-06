@@ -22,6 +22,8 @@ photosync sync     # run it
 photosync install  # start the background daemon
 ```
 
+Syncing to a Skylight Calendar? Turn off its new-photo notifications on the device, or every synced photo pops up a notification on the calendar.
+
 ## Commands
 
 | Command | Description |

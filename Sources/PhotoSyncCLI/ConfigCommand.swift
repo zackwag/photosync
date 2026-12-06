@@ -32,8 +32,7 @@ struct ConfigCommand: AsyncParsableCommand {
                 print("  (none)")
             }
             for (i, album) in section.enumerated() {
-                let photos = album.photoCount == 1 ? "1 photo" : "\(album.photoCount) photos"
-                print("  \(offset + i). \(album.title) (\(photos))")
+                print("  \(offset + i). \(album.title) (\(photos(album.photoCount)))")
             }
         }
         print()
@@ -74,6 +73,9 @@ struct ConfigCommand: AsyncParsableCommand {
         let config = SyncConfig(albumID: album.id, albumTitle: album.title, frameID: frame.id, frameName: frame.name)
         try SyncConfig.save(config, to: Paths.configURL)
         print("\nConfig saved: \(album.title) -> \(frame.name)")
+        // The frames API doesn't say which devices are calendars, so this goes to everyone.
+        print("If \(frame.name) is a Skylight Calendar, turn off its new-photo notifications on the device,")
+        print("or every synced photo pops up a notification on the calendar.")
     }
 
     private func readSelection(prompt: String, min: Int, max: Int) throws -> Int {

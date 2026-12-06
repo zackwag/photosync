@@ -126,10 +126,18 @@ struct DaemonCommand: AsyncParsableCommand {
             return
         }
 
+        let pendingMessageIDs = Dictionary(uniqueKeysWithValues: records.filter(\.pending).map { ($0.assetID, $0.messageID) })
+
         for assetID in plan.uploads {
             let (data, ext) = try reader.imageData(assetID: assetID)
-            let result = try await client.upload(frameID: config.frameID, ext: ext, imageData: data)
-            try store.insert(assetID: assetID, messageID: result.messageID, pending: true)
+            // A pending row means an earlier upload died after recording its message ID;
+            // remove that message in case its PUT landed, so the re-upload can't duplicate it.
+            if let stale = pendingMessageIDs[assetID] {
+                try await client.deleteMessages(frameID: config.frameID, ids: [stale])
+            }
+            let result = try await client.upload(frameID: config.frameID, ext: ext, imageData: data) { messageID in
+                try store.insert(assetID: assetID, messageID: messageID, pending: true)
+            }
             try store.clearPending(assetID: assetID)
             print("[\(Self.timestamp())] uploaded \(assetID) -> \(result.messageID)")
         }
@@ -137,7 +145,7 @@ struct DaemonCommand: AsyncParsableCommand {
         if !plan.deletes.isEmpty {
             try await client.deleteMessages(frameID: config.frameID, ids: plan.deletes.map(\.messageID))
             try store.deleteAll(assetIDs: plan.deletes.map(\.assetID))
-            print("[\(Self.timestamp())] deleted \(plan.deletes.count) photos")
+            print("[\(Self.timestamp())] deleted \(photos(plan.deletes.count))")
         }
     }
 

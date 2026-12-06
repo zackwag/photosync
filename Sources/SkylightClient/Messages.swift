@@ -10,9 +10,14 @@ extension SkylightClient {
 
     /// Uploads a photo and returns the result with the Skylight message ID.
     /// Retries once with a fresh presigned URL on S3 403.
-    public func upload(frameID: String, ext: String, imageData: Data) async throws -> UploadResult {
+    /// `willUpload` runs with each message ID before its PUT, so callers can record it first.
+    public func upload(
+        frameID: String, ext: String, imageData: Data,
+        willUpload: (String) throws -> Void = { _ in }
+    ) async throws -> UploadResult {
         for attempt in 0..<2 {
             let result = try await getUploadURL(frameID: frameID, ext: ext)
+            try willUpload(result.messageID)
             let statusCode = try await putToS3(url: result.presignedURL, data: imageData, ext: ext)
             if statusCode == 403 && attempt == 0 {
                 continue // presigned URL expired, get a fresh one
