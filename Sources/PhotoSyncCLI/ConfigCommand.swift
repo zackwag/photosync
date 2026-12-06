@@ -76,18 +76,30 @@ struct ConfigCommand: AsyncParsableCommand {
         let frameIndex = try readSelection(prompt: "Select frame", min: 1, max: frames.count)
         let frame = frames[frameIndex - 1]
 
-        // Sync deletes whatever it uploaded that isn't in the album, so switching albums removes
-        // everything synced from the old one, and the mass-delete limit lets a small album through.
+        // Synced photos belong to the album and frame they were synced for, so switching either
+        // needs a confirmation. A new album makes the next sync delete everything synced from the
+        // old one, and the mass-delete limit lets a small album through. A new frame would leave the
+        // old frame's photos untracked and send their deletes to the wrong frame, so they're removed
+        // from the old frame here and sync state starts over.
         let current = try? SyncConfig.load(from: Paths.configURL)
-        if let current, current.albumID != album.id {
-            let synced = try StateStore(path: Paths.stateURL.path).listAll().count
-            if synced > 0 {
-                print("\nSwitching from \(current.albumTitle) to \(album.title) removes the \(photos(synced)) PhotoSync")
-                print("uploaded from \(current.albumTitle) from \(current.frameName) on the next sync.")
-                guard try readConfirmation("Switch albums?") else {
-                    print("Config not changed.")
-                    return
-                }
+        let store = try StateStore(path: Paths.stateURL.path)
+        let synced = try store.listAll()
+        if let current, !synced.isEmpty, current.frameID != frame.id {
+            print("\nSwitching from \(current.frameName) to \(frame.name) removes the \(photos(synced.count)) PhotoSync")
+            print("uploaded to \(current.frameName) now, then the next sync uploads \(album.title) to \(frame.name).")
+            guard try readConfirmation("Switch frames?") else {
+                print("Config not changed.")
+                return
+            }
+            try await client.deleteMessages(frameID: current.frameID, ids: synced.map(\.messageID))
+            try store.deleteAll(assetIDs: synced.map(\.assetID))
+            print("Removed \(photos(synced.count)) from \(current.frameName).")
+        } else if let current, !synced.isEmpty, current.albumID != album.id {
+            print("\nSwitching from \(current.albumTitle) to \(album.title) removes the \(photos(synced.count)) PhotoSync")
+            print("uploaded from \(current.albumTitle) from \(current.frameName) on the next sync.")
+            guard try readConfirmation("Switch albums?") else {
+                print("Config not changed.")
+                return
             }
         }
 
