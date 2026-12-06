@@ -1,84 +1,184 @@
 name: Release
+
 on:
   push:
     tags:
-      - "v*"
+      - 'v*'
+  # Retries a release with the current workflow, for when a run on the tag
+  # failed in a way a re-run can't fix, since a re-run uses the workflow as
+  # it was at the tag.
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: Release tag to build, such as v0.3.0
         required: true
 
-jobs:
-  release:
-    runs-on: macos-26
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
+permissions:
+  contents: write
 
-      - name: Resolve tag
-        id: tag
-        run: echo "tag=${GITHUB_REF_NAME:-${{ github.event.inputs.tag }}}" >> "$GITHUB_OUTPUT"
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
 
       - name: Import signing certificate
         env:
-          CERTIFICATE_P12: ${{ secrets.DEVELOPER_ID_P12 }}
-          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
+          CERTIFICATE_P12: ${{ secrets.CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
-          echo "$CERTIFICATE_P12" | base64 --decode > cert.p12
-          security create-keychain -p "" build.keychain
-          security default-keychain -s build.keychain
-          security unlock-keychain -p "" build.keychain
-          security import cert.p12 -k build.keychain -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "" build.keychain
-          rm cert.p12
+          CERTIFICATE_PATH=$RUNNER_TEMP/certificate.p12
+          KEYCHAIN_PATH=$RUNNER_TEMP/build.keychain
 
-      - name: Build app
-        run: scripts/build-app.sh -s "Developer ID Application" -o dist
+          echo "$CERTIFICATE_P12" | base64 --decode > "$CERTIFICATE_PATH"
 
-      - name: Notarize
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          security import "$CERTIFICATE_PATH" -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+      - name: Build and sign PhotoSync.app
+        run: scripts/build-app.sh -v "${TAG#v}" -s "Developer ID Application" -o "$RUNNER_TEMP/export"
+
+      - name: Notarize app
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          TEAM_ID: ${{ secrets.TEAM_ID }}
         run: |
-          ditto -c -k --keepParent dist/PhotoSync.app dist/PhotoSync.zip
-          xcrun notarytool submit dist/PhotoSync.zip \
+          cd "$RUNNER_TEMP/export"
+          ditto -c -k --keepParent PhotoSync.app PhotoSync.zip
+
+          SUBMIT_OUTPUT=$(xcrun notarytool submit PhotoSync.zip \
             --apple-id "$APPLE_ID" \
-            --team-id "$APPLE_TEAM_ID" \
-            --password "$APPLE_APP_PASSWORD" \
-            --wait
-          xcrun stapler staple dist/PhotoSync.app
-          rm dist/PhotoSync.zip
-          ditto -c -k --keepParent dist/PhotoSync.app dist/PhotoSync.zip
+            --password "$APPLE_PASSWORD" \
+            --team-id "$TEAM_ID" \
+            --wait 2>&1) || true
+          echo "$SUBMIT_OUTPUT"
 
-      - name: Upload to release
+          SUBMISSION_ID=$(awk '/id:/ {print $2; exit}' <<< "$SUBMIT_OUTPUT")
+
+          # A here-string, not a pipe: under pipefail, grep -q can exit before
+          # echo finishes writing, failing the pipeline on an Accepted result.
+          if ! grep -q "status: Accepted" <<< "$SUBMIT_OUTPUT"; then
+            echo "Notarization failed. Fetching log..."
+            xcrun notarytool log "$SUBMISSION_ID" \
+              --apple-id "$APPLE_ID" \
+              --password "$APPLE_PASSWORD" \
+              --team-id "$TEAM_ID"
+            exit 1
+          fi
+
+          xcrun stapler staple PhotoSync.app
+
+      - name: Package for release
+        run: |
+          cd "$RUNNER_TEMP/export"
+          rm PhotoSync.zip
+          ditto -c -k --keepParent PhotoSync.app PhotoSync.zip
+
+      - name: Attach app to the release-please-created release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ steps.tag.outputs.tag }}" dist/PhotoSync.zip --clobber
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in 1 2 3 4 5; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              break
+            fi
+            echo "Release for $TAG not found yet, retrying ($i)..."
+            sleep 5
+          done
+          gh release upload "$TAG" "$RUNNER_TEMP/export/PhotoSync.zip" --clobber
 
-      - name: Update Homebrew cask
+      - name: Update Homebrew tap
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
-          SHA=$(shasum -a 256 dist/PhotoSync.zip | awk '{print $1}')
-          TAG="${{ steps.tag.outputs.tag }}"
           VERSION="${TAG#v}"
-          cd /tmp
-          git clone "https://x-access-token:${TAP_TOKEN}@github.com/zackwag/homebrew-tap.git"
-          cd homebrew-tap
-          cat > Casks/photosync.rb <<EOF
+          SHA=$(shasum -a 256 "$RUNNER_TEMP/export/PhotoSync.zip" | awk '{print $1}')
+          BRANCH="update-photosync-${VERSION}"
+
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/zackwag/homebrew-tap.git" /tmp/tap
+          cd /tmp/tap
+          git checkout -b "$BRANCH"
+
+          cat > Casks/photosync.rb << EOF
           cask "photosync" do
-            version "$VERSION"
-            sha256 "$SHA"
-            url "https://github.com/zackwag/photosync/releases/download/${TAG}/PhotoSync.zip"
+            version "${VERSION}"
+            sha256 "${SHA}"
+
+            url "https://github.com/zackwag/photosync/releases/download/v#{version}/PhotoSync.zip"
             name "PhotoSync"
             desc "Sync an iCloud Photo Album to a Skylight frame"
             homepage "https://github.com/zackwag/photosync"
+
+            depends_on arch: :arm64
+            depends_on macos: :tahoe
+
             app "PhotoSync.app"
+            binary "#{appdir}/PhotoSync.app/Contents/MacOS/photosync"
+
+            # The agent is removed in zap rather than uninstall, because brew
+            # runs the old version's uninstall stanza on every upgrade, which
+            # would stop the daemon until the next \`photosync install\`.
+            # Left alone, the daemon restarts itself onto the new build.
+            zap launchctl: "dev.zackwag.photosync",
+                delete:    "~/Library/LaunchAgents/dev.zackwag.photosync.plist",
+                trash:     [
+                  "~/Library/Application Support/PhotoSync",
+                  "~/Library/Logs/PhotoSync",
+                ]
+
+            caveats <<~EOS
+              Log in, pick an album and a frame, then run the daemon in the background:
+                photosync login
+                photosync config
+                photosync install
+
+              Before uninstalling, stop the daemon with \`photosync uninstall\`,
+              or uninstall with \`brew uninstall --zap photosync\`.
+            EOS
           end
           EOF
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Casks/photosync.rb
-          git commit -m "photosync $VERSION"
-          git push
+          git diff --cached --quiet && exit 0
+          git commit -m "chore(photosync): update to ${VERSION}"
+          # Forced, so a re-run replaces the branch a failed run left behind.
+          git push --force origin "$BRANCH"
+
+          export GH_TOKEN="$TAP_TOKEN"
+          pr_number=$(gh pr list --repo zackwag/homebrew-tap --head "$BRANCH" --json number -q '.[0].number')
+          if [ -z "$pr_number" ]; then
+            gh pr create --repo zackwag/homebrew-tap --base main --head "$BRANCH" \
+              --title "chore(photosync): update to ${VERSION}" \
+              --body "Automated update from a photosync release."
+            pr_number=$(gh pr list --repo zackwag/homebrew-tap --head "$BRANCH" --json number -q '.[0].number')
+          fi
+          sleep 20
+          for i in $(seq 1 40); do
+            total=$(gh pr view "$pr_number" --repo zackwag/homebrew-tap --json statusCheckRollup -q '.statusCheckRollup | length')
+            pending=$(gh pr view "$pr_number" --repo zackwag/homebrew-tap --json statusCheckRollup -q '[.statusCheckRollup[] | select(.status!="COMPLETED")] | length')
+            if [ "$total" != "0" ] && [ "$pending" = "0" ]; then break; fi
+            echo "Waiting for tap checks ($i)..."
+            sleep 15
+          done
+
+          bad=$(gh pr view "$pr_number" --repo zackwag/homebrew-tap --json statusCheckRollup -q '[.statusCheckRollup[] | select((.conclusion // "") | IN("SUCCESS","NEUTRAL","SKIPPED") | not)] | length')
+          if [ "$bad" != "0" ]; then
+            echo "::error::$bad check(s) did not succeed; leaving PR #$pr_number open for review."
+            exit 1
+          fi
+
+          gh pr merge "$pr_number" --repo zackwag/homebrew-tap --squash --delete-branch

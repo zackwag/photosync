@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+VERSION="0.0.0"
 IDENTITY="-"
 OUTPUT_DIR="dist"
 
-while getopts "s:o:" opt; do
+while getopts "v:s:o:" opt; do
     case "$opt" in
+        v) VERSION="$OPTARG" ;;
         s) IDENTITY="$OPTARG" ;;
         o) OUTPUT_DIR="$OPTARG" ;;
-        *) echo "Usage: $0 [-s signing-identity] [-o output-dir]" >&2; exit 1 ;;
+        *) echo "Usage: $0 [-v version] [-s signing-identity] [-o output-dir]" >&2; exit 1 ;;
     esac
 done
 
@@ -25,7 +27,7 @@ BIN_DIR="$(swift build "${BUILD_FLAGS[@]}" --show-bin-path)"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_DIR/PhotoSyncCLI" "$APP_DIR/Contents/MacOS/photosync"
 
-cp "$PROJECT_DIR/packaging/Info.plist" "$APP_DIR/Contents/Info.plist"
+sed "s/__VERSION__/$VERSION/g" "$PROJECT_DIR/packaging/Info.plist" > "$APP_DIR/Contents/Info.plist"
 
 if [ -f "$PROJECT_DIR/packaging/AppIcon.icns" ]; then
     cp "$PROJECT_DIR/packaging/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
