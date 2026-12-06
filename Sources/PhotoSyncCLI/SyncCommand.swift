@@ -18,6 +18,9 @@ struct SyncCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Skip the mass-delete safety limit.")
     var force = false
 
+    @Flag(name: .long, help: "Delete every photo on the frame, including ones PhotoSync didn't upload, then upload the album.")
+    var startFresh = false
+
     mutating func run() async throws {
         let config = try SyncConfig.load(from: Paths.configURL)
         let creds = try CredentialStore.load()
@@ -42,7 +45,23 @@ struct SyncCommand: AsyncParsableCommand {
 
         try await reader.requestAccess()
         let albumIDs = try reader.albumAssetIDs(albumID: config.albumID)
-        let records = try store.listAll()
+        var records = try store.listAll()
+        if startFresh {
+            let onFrame = try await client.messageIDs(frameID: config.frameID)
+            if dryRun {
+                print("Would delete all \(photos(onFrame.count)) on \(config.frameName), then:")
+            } else {
+                print("This deletes all \(photos(onFrame.count)) on \(config.frameName), including ones PhotoSync")
+                print("didn't upload, then uploads \(config.albumTitle).")
+                guard try confirm("Start fresh?") else {
+                    print("Nothing changed.")
+                    return
+                }
+                try await wipeFrame(client: client, frameID: config.frameID, messageIDs: onFrame, store: store)
+                print("Deleted \(photos(onFrame.count)) from \(config.frameName).")
+            }
+            records = [] // plan as if nothing were synced
+        }
         let plan = SyncEngine.plan(albumAssetIDs: albumIDs, stateRecords: records, force: force)
 
         let nonPendingCount = records.filter { !$0.pending }.count
@@ -100,7 +119,7 @@ struct SyncCommand: AsyncParsableCommand {
             return
         }
         if !plan.uploads.isEmpty {
-            print("Would upload \(plan.uploads.count) photo(s):")
+            print("Would upload \(photos(plan.uploads.count)):")
             for id in plan.uploads.prefix(10) {
                 print("  + \(id)")
             }
@@ -109,7 +128,7 @@ struct SyncCommand: AsyncParsableCommand {
             }
         }
         if !plan.deletes.isEmpty {
-            print("Would delete \(plan.deletes.count) photo(s):")
+            print("Would delete \(photos(plan.deletes.count)):")
             for d in plan.deletes.prefix(10) {
                 print("  - \(d.assetID) (message \(d.messageID))")
             }
@@ -118,4 +137,13 @@ struct SyncCommand: AsyncParsableCommand {
             }
         }
     }
+}
+
+/// Deletes the given photos from the frame (callers pass everything on it) and clears sync state,
+/// so the next sync uploads the whole album.
+func wipeFrame(client: SkylightClient, frameID: String, messageIDs: [String], store: StateStore) async throws {
+    if !messageIDs.isEmpty {
+        try await client.deleteMessages(frameID: frameID, ids: messageIDs)
+    }
+    try store.deleteAll(assetIDs: store.listAll().map(\.assetID))
 }

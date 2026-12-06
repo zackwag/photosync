@@ -44,6 +44,15 @@ private func appVersion() -> String {
     return Bundle(url: app)?.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
 }
 
+/// Asks a yes/no question on the terminal, defaulting to no.
+func confirm(_ prompt: String) throws -> Bool {
+    print("\(prompt) [y/N]: ", terminator: "")
+    guard let line = readLine(strippingNewline: true) else {
+        throw ValidationError("no input provided")
+    }
+    return ["y", "yes"].contains(line.trimmingCharacters(in: .whitespaces).lowercased())
+}
+
 /// "1 photo" or "N photos".
 func photos(_ count: Int) -> String {
     count == 1 ? "1 photo" : "\(count) photos"
