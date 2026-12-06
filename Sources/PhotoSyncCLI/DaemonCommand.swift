@@ -92,8 +92,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 }
             } catch {
                 print("[\(Self.timestamp())] sync error: \(error.localizedDescription)")
-                let isAuth = error is CredentialError || (error as? PhotoReaderError)?.isAccessError == true
-                let action = tracker.recordFailure(at: Date(), isAuthError: isAuth)
+                let action = tracker.recordFailure(at: Date(), isAuthError: Self.isAuthError(error))
                 if action == .alert {
                     #if canImport(UserNotifications)
                     try? await Notifier.send(title: "PhotoSync", body: "Sync failing: \(error.localizedDescription)")
@@ -128,18 +127,31 @@ struct DaemonCommand: AsyncParsableCommand {
 
         let pendingMessageIDs = Dictionary(uniqueKeysWithValues: records.filter(\.pending).map { ($0.assetID, $0.messageID) })
 
+        // One photo that won't export or upload (say, an original Photos can't download yet) mustn't
+        // hold up the rest, so it's skipped and retried next sync. The sync still fails afterwards,
+        // so a photo that keeps failing alerts like any other failure.
+        var uploadError: Error?
         for assetID in plan.uploads {
-            let (data, ext) = try reader.imageData(assetID: assetID)
-            // A pending row means an earlier upload died after recording its message ID;
-            // remove that message in case its PUT landed, so the re-upload can't duplicate it.
-            if let stale = pendingMessageIDs[assetID] {
-                try await client.deleteMessages(frameID: config.frameID, ids: [stale])
+            do {
+                let (data, ext) = try reader.imageData(assetID: assetID)
+                // A pending row means an earlier upload died after recording its message ID;
+                // remove that message in case its PUT landed, so the re-upload can't duplicate it.
+                if let stale = pendingMessageIDs[assetID] {
+                    try await client.deleteMessages(frameID: config.frameID, ids: [stale])
+                }
+                let result = try await client.upload(frameID: config.frameID, ext: ext, imageData: data) { messageID in
+                    try store.insert(assetID: assetID, messageID: messageID, pending: true)
+                }
+                try store.clearPending(assetID: assetID)
+                print("[\(Self.timestamp())] uploaded \(assetID) -> \(result.messageID)")
+            } catch {
+                // Login and Photos access problems fail every photo the same way, so stop there.
+                if Self.isAuthError(error) {
+                    throw error
+                }
+                print("[\(Self.timestamp())] upload failed for \(assetID), will retry: \(error.localizedDescription)")
+                uploadError = error
             }
-            let result = try await client.upload(frameID: config.frameID, ext: ext, imageData: data) { messageID in
-                try store.insert(assetID: assetID, messageID: messageID, pending: true)
-            }
-            try store.clearPending(assetID: assetID)
-            print("[\(Self.timestamp())] uploaded \(assetID) -> \(result.messageID)")
         }
 
         if !plan.deletes.isEmpty {
@@ -147,6 +159,15 @@ struct DaemonCommand: AsyncParsableCommand {
             try store.deleteAll(assetIDs: plan.deletes.map(\.assetID))
             print("[\(Self.timestamp())] deleted \(photos(plan.deletes.count))")
         }
+
+        if let uploadError {
+            throw uploadError
+        }
+    }
+
+    /// Errors that need the user to log in again or grant Photos access, which alert right away.
+    private static func isAuthError(_ error: Error) -> Bool {
+        error is CredentialError || (error as? PhotoReaderError)?.isAccessError == true
     }
 
     private func binaryChanged(_ path: String) -> Bool {
