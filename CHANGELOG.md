@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.1](https://github.com/zackwag/photosync/compare/v0.2.0...v0.2.1) (2026-12-06)
+
+
+### Features
+
+* **config:** create shared albums on macOS 27 ([#10](https://github.com/zackwag/photosync/issues/10)) ([63b8135](https://github.com/zackwag/photosync/commit/63b8135ee0419d0ab0117359acaaedefe0ef544a))
+
+
+### Bug Fixes
+
+* record uploads before the PUT and add --version ([#8](https://github.com/zackwag/photosync/issues/8)) ([5d8e93c](https://github.com/zackwag/photosync/commit/5d8e93cb1f2cc0e22c80a87d5eb5fb590ce5acbe))
+
 ## [0.2.0](https://github.com/zackwag/photosync/compare/v0.1.0...v0.2.0) (2026-12-06)
 
 
