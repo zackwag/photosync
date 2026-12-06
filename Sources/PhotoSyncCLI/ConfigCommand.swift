@@ -4,6 +4,7 @@ import Foundation
 import SkylightClient
 import Config
 import PhotoReader
+import State
 
 struct ConfigCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -75,6 +76,20 @@ struct ConfigCommand: AsyncParsableCommand {
         let frameIndex = try readSelection(prompt: "Select frame", min: 1, max: frames.count)
         let frame = frames[frameIndex - 1]
 
+        // Sync deletes whatever it uploaded that isn't in the album, so switching albums removes
+        // everything synced from the old one, and the mass-delete limit lets a small album through.
+        if let current = try? SyncConfig.load(from: Paths.configURL), current.albumID != album.id {
+            let synced = try StateStore(path: Paths.stateURL.path).listAll().count
+            if synced > 0 {
+                print("\nSwitching from \(current.albumTitle) to \(album.title) removes the \(photos(synced)) PhotoSync")
+                print("uploaded from \(current.albumTitle) from \(current.frameName) on the next sync.")
+                guard try readConfirmation("Switch albums?") else {
+                    print("Config not changed.")
+                    return
+                }
+            }
+        }
+
         let config = SyncConfig(albumID: album.id, albumTitle: album.title, frameID: frame.id, frameName: frame.name)
         try SyncConfig.save(config, to: Paths.configURL)
         print("\nConfig saved: \(album.title) -> \(frame.name)")
@@ -123,6 +138,15 @@ struct ConfigCommand: AsyncParsableCommand {
             }
             return n
         }
+    }
+
+    /// Asks a yes/no question, defaulting to no.
+    private func readConfirmation(_ prompt: String) throws -> Bool {
+        print("\(prompt) [y/N]: ", terminator: "")
+        guard let line = readLine(strippingNewline: true) else {
+            throw ValidationError("no input provided")
+        }
+        return ["y", "yes"].contains(line.trimmingCharacters(in: .whitespaces).lowercased())
     }
 
     private func readAlbumName() throws -> String {
