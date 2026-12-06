@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.2](https://github.com/zackwag/photosync/compare/v0.2.1...v0.2.2) (2026-12-06)
+
+
+### Features
+
+* add an app icon ([#16](https://github.com/zackwag/photosync/issues/16)) ([f0dba78](https://github.com/zackwag/photosync/commit/f0dba785cc5d507e8531bc6d742dc5354e3e5b51))
+* **config:** confirm album switches and restart the daemon ([#11](https://github.com/zackwag/photosync/issues/11)) ([8f7090b](https://github.com/zackwag/photosync/commit/8f7090bd663bbaba27a8da53f812a16cbe667279))
+* offer to start fresh by wiping the frame before syncing ([#14](https://github.com/zackwag/photosync/issues/14)) ([bb73a1a](https://github.com/zackwag/photosync/commit/bb73a1a4cec8ba72cbade0eaf08e8fe9d2b5a51b))
+
+
+### Bug Fixes
+
+* **config:** move synced photos when switching frames ([#12](https://github.com/zackwag/photosync/issues/12)) ([64257ef](https://github.com/zackwag/photosync/commit/64257efa1379161fc65a52f0a0a07708d1747db0))
+
 ## [0.2.1](https://github.com/zackwag/photosync/compare/v0.2.0...v0.2.1) (2026-12-06)
 
 
