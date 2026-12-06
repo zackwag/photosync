@@ -30,7 +30,7 @@ Syncing to a Skylight Calendar? Turn off its new-photo notifications on the devi
 |---------|-------------|
 | `login` | Authenticate with Skylight via OAuth |
 | `config` | Interactive setup: choose album and frame |
-| `sync` | One-shot sync (supports `--dry-run`, `--force`) |
+| `sync` | One-shot sync (supports `--dry-run`, `--force`, `--start-fresh`) |
 | `status` | Show sync status |
 | `install` | Install the launchd daemon |
 | `uninstall` | Remove the launchd daemon |

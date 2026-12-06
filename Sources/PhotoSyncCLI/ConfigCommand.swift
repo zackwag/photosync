@@ -87,7 +87,7 @@ struct ConfigCommand: AsyncParsableCommand {
         if let current, !synced.isEmpty, current.frameID != frame.id {
             print("\nSwitching from \(current.frameName) to \(frame.name) removes the \(photos(synced.count)) PhotoSync")
             print("uploaded to \(current.frameName) now, then the next sync uploads \(album.title) to \(frame.name).")
-            guard try readConfirmation("Switch frames?") else {
+            guard try confirm("Switch frames?") else {
                 print("Config not changed.")
                 return
             }
@@ -97,16 +97,29 @@ struct ConfigCommand: AsyncParsableCommand {
         } else if let current, !synced.isEmpty, current.albumID != album.id {
             print("\nSwitching from \(current.albumTitle) to \(album.title) removes the \(photos(synced.count)) PhotoSync")
             print("uploaded from \(current.albumTitle) from \(current.frameName) on the next sync.")
-            guard try readConfirmation("Switch albums?") else {
+            guard try confirm("Switch albums?") else {
                 print("Config not changed.")
                 return
+            }
+        }
+
+        // Offered at every setup, default no, for a frame that should show only the album.
+        let onFrame = try await client.messageIDs(frameID: frame.id)
+        var wiped = false
+        if !onFrame.isEmpty {
+            print("\n\(frame.name) has \(photos(onFrame.count)) on it. Start fresh by deleting all of them,")
+            print("including ones PhotoSync didn't upload, so the next sync uploads \(album.title) to an empty frame?")
+            if try confirm("Start fresh?") {
+                try await wipeFrame(client: client, frameID: frame.id, messageIDs: onFrame, store: store)
+                wiped = true
+                print("Deleted \(photos(onFrame.count)) from \(frame.name).")
             }
         }
 
         let config = SyncConfig(albumID: album.id, albumTitle: album.title, frameID: frame.id, frameName: frame.name)
         try SyncConfig.save(config, to: Paths.configURL)
         print("\nConfig saved: \(album.title) -> \(frame.name)")
-        if current?.albumID != album.id || current?.frameID != frame.id {
+        if wiped || current?.albumID != album.id || current?.frameID != frame.id {
             try restartDaemon()
         }
         // The frames API doesn't say which devices are calendars, so this goes to everyone.
@@ -169,15 +182,6 @@ struct ConfigCommand: AsyncParsableCommand {
             print("Couldn't restart the daemon: \(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
             print("Restart it with `launchctl kickstart -k gui/$(id -u)/\(Launchd.label)` so it picks up the new config.")
         }
-    }
-
-    /// Asks a yes/no question, defaulting to no.
-    private func readConfirmation(_ prompt: String) throws -> Bool {
-        print("\(prompt) [y/N]: ", terminator: "")
-        guard let line = readLine(strippingNewline: true) else {
-            throw ValidationError("no input provided")
-        }
-        return ["y", "yes"].contains(line.trimmingCharacters(in: .whitespaces).lowercased())
     }
 
     private func readAlbumName() throws -> String {
