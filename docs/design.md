@@ -90,9 +90,9 @@ JSON rather than TOML: Swift has built-in `Codable`/`JSONDecoder`, so no third-p
 `photosync config` walks through:
 
 1. List Photo Albums via PhotoKit, let the user pick one or create a new one. The menu has three sections (Create New, My Albums, Shared Albums) and each album shows its photo count, since album titles aren't unique. New albums are always regular albums: PhotoKit's only creation API (`PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle:)`) takes just a title, and Photos' AppleScript `make` command can't create Shared Albums either.
-2. If not logged in to Skylight, run the OAuth login inline (open browser, paste code).
+2. If not logged in to Skylight, stop and tell the user to run `photosync login` first.
 3. List frames via `GET /api/frames`, let the user pick one.
-4. Save.
+4. Save, then recommend turning off new-photo notifications if the frame is a Skylight Calendar. The frames API doesn't distinguish calendars from frames, so the tip prints for every frame.
 
 Credentials (Skylight access + refresh token, device fingerprint) go in the Keychain under service `photosync`.
 
@@ -127,9 +127,12 @@ The message ID is embedded in the presigned URL (from `upload_urls`), so it's kn
 
 If the process dies:
 
-- After step 2, before step 3: the state row exists with `pending`. On restart, the message doesn't exist on Skylight (the PUT never happened). The next sync sees the pending row, retries the upload with a new presigned URL (the old one expired), and updates the message ID. Or: delete the pending row and let the normal flow re-upload it. Either way, no duplicate.
-- After step 3, before step 4: the photo is on Skylight and the state row has the right message ID. The next sync clears `pending` and moves on. No duplicate.
-- Deletes that didn't commit will be retried. Deleting an already-deleted message returns the empty array `[]`, which is fine.
+- After step 2, before step 3: the state row exists with `pending`, and the message doesn't exist on Skylight (the PUT never happened).
+- After step 3, before step 4: the photo is on Skylight, and the state row has the right message ID but is still `pending`.
+
+The next sync can't cheaply tell these apart: a new message takes ~5 seconds to show up in `all_ids`, so checking right after a crash could miss it. Instead it handles both the same way: delete the recorded message ID (a no-op returning `[]` in the first case), then re-upload with a new presigned URL, which rewrites the row with the new message ID. Worst case the photo is replaced on Skylight, never duplicated.
+
+Deletes that didn't commit are retried. Deleting an already-deleted message returns the empty array `[]`, which is fine.
 
 ### Safety limits
 

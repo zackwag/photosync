@@ -144,6 +144,9 @@ jobs:
                 photosync config
                 photosync install
 
+              Syncing to a Skylight Calendar? Turn off its new-photo notifications
+              on the device, or every synced photo pops up a notification.
+
               Before uninstalling, stop the daemon with \`photosync uninstall\`,
               or uninstall with \`brew uninstall --zap photosync\`.
             EOS

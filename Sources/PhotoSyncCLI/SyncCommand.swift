@@ -47,7 +47,7 @@ struct SyncCommand: AsyncParsableCommand {
 
         let nonPendingCount = records.filter { !$0.pending }.count
         if !force && SyncEngine.massDeleteExceeded(deleteCount: plan.deletes.count, totalLinked: nonPendingCount) {
-            print("Refusing to delete \(plan.deletes.count) of \(nonPendingCount) photos (safety limit).")
+            print("Refusing to delete \(plan.deletes.count) of \(photos(nonPendingCount)) (safety limit).")
             print("Run with --force to override.")
             return
         }
@@ -58,11 +58,18 @@ struct SyncCommand: AsyncParsableCommand {
         }
 
         // Execute uploads
+        let pendingMessageIDs = Dictionary(uniqueKeysWithValues: records.filter(\.pending).map { ($0.assetID, $0.messageID) })
         for assetID in plan.uploads {
             do {
                 let (data, ext) = try reader.imageData(assetID: assetID)
-                let result = try await client.upload(frameID: config.frameID, ext: ext, imageData: data)
-                try store.insert(assetID: assetID, messageID: result.messageID, pending: true)
+                // A pending row means an earlier upload died after recording its message ID;
+                // remove that message in case its PUT landed, so the re-upload can't duplicate it.
+                if let stale = pendingMessageIDs[assetID] {
+                    try await client.deleteMessages(frameID: config.frameID, ids: [stale])
+                }
+                let result = try await client.upload(frameID: config.frameID, ext: ext, imageData: data) { messageID in
+                    try store.insert(assetID: assetID, messageID: messageID, pending: true)
+                }
                 try store.clearPending(assetID: assetID)
                 print("  uploaded \(assetID) -> \(result.messageID)")
             } catch {
@@ -77,14 +84,14 @@ struct SyncCommand: AsyncParsableCommand {
                 try await client.deleteMessages(frameID: config.frameID, ids: messageIDs)
                 let assetIDs = plan.deletes.map(\.assetID)
                 try store.deleteAll(assetIDs: assetIDs)
-                print("  deleted \(messageIDs.count) photos from Skylight")
+                print("  deleted \(photos(messageIDs.count)) from Skylight")
             } catch {
                 print("  delete failed: \(error.localizedDescription)")
             }
         }
 
         let total = try store.listAll().count
-        print("Sync complete. \(plan.uploads.count) uploaded, \(plan.deletes.count) deleted. \(total) photos linked.")
+        print("Sync complete. \(plan.uploads.count) uploaded, \(plan.deletes.count) deleted. \(photos(total)) linked.")
     }
 
     private func printPlan(_ plan: SyncPlan) {

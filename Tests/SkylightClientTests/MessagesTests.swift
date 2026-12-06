@@ -83,8 +83,12 @@ final class MessagesTests: XCTestCase {
         }
 
         let client = makeClient()
-        let result = try await client.upload(frameID: "1", ext: "jpg", imageData: Data([0xFF]))
+        var recorded: [String] = []
+        let result = try await client.upload(frameID: "1", ext: "jpg", imageData: Data([0xFF])) { messageID in
+            recorded.append("\(messageID) before PUT \(putCount + 1)")
+        }
 
+        XCTAssertEqual(recorded, ["1 before PUT 1", "2 before PUT 2"], "Each message ID should be recorded before its PUT")
         XCTAssertEqual(uploadURLCount, 2, "Should have requested a fresh presigned URL")
         XCTAssertEqual(putCount, 2, "Should have retried PUT")
         XCTAssertEqual(result.messageID, "2", "Should use the second presigned URL's message ID")
