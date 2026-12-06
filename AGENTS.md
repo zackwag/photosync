@@ -43,8 +43,8 @@ swift test
 - `Sources/Notify/`: macOS UserNotifications.
 - `Sources/PhotoSyncCLI/`: CLI entry point and all commands.
 - `Tests/`: Unit tests for each module.
-- `packaging/`: Info.plist, entitlements.
-- `scripts/`: build-app.sh.
+- `packaging/`: Info.plist, entitlements, and the app icon. `make-icon.swift` draws the icon, and `scripts/make-icon.sh` regenerates `AppIcon.icns` and `AppIcon.png` from it.
+- `scripts/`: build-app.sh, make-icon.sh.
 - `docs/`: design.md, plan.md.
 
 ## Conventions
