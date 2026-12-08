@@ -62,41 +62,60 @@ SQLite in `~/Library/Application Support/PhotoSync/state.db`:
 
 ```sql
 CREATE TABLE photo (
-    asset_id    TEXT PRIMARY KEY,  -- PHAsset.localIdentifier
-    message_id  TEXT NOT NULL,     -- Skylight message ID (from presigned URL metadata)
+    pair_id     TEXT NOT NULL,  -- SyncPair.id from config.json
+    asset_id    TEXT NOT NULL,  -- PHAsset.localIdentifier
+    message_id  TEXT NOT NULL,  -- Skylight message ID (from presigned URL metadata)
     pending     INTEGER NOT NULL DEFAULT 0,  -- 1 = upload_urls called, PUT not confirmed
-    uploaded_at TEXT NOT NULL      -- ISO 8601
+    PRIMARY KEY (pair_id, asset_id)
 );
 ```
 
-One row per synced photo. `pending` is set to 1 between getting the presigned URL and confirming the PUT, so a crash mid-upload can be detected and retried without duplicates. No pair concept needed (one album, one frame). If multi-pair is added later, a `pair_id` column extends it.
+One row per photo per pair, so an album feeding two frames has a row for each. `pending` is set to 1 between getting the presigned URL and confirming the PUT, so a crash mid-upload can be detected and retried without duplicates.
+
+The schema version is in `PRAGMA user_version`. Version 0 had no `pair_id` and keyed rows on `asset_id` alone. Opening a version-0 database rebuilds the table in one transaction and gives its rows the pair ID `default`, which is the ID the config gives the pair it converts from a pre-pairs config (below). Since both sides use the same fixed ID, the two conversions don't depend on each other's order, and a crash between them loses nothing. The conversion is one-way: a release from before pairs can't insert into the new table, since `pair_id` has no default.
 
 ### Configuration
 
-`~/Library/Application Support/PhotoSync/config.json`:
+`~/Library/Application Support/PhotoSync/config.json` holds named pairs, each one album synced to one target:
 
 ```json
 {
-  "album_id": "AF2E8C3B-1234-5678-9ABC-DEF012345678/L0/040",
-  "album_title": "Skylight",
-  "frame_id": "5760005",
-  "frame_name": "Living Room",
+  "pairs": [
+    {
+      "id": "6F1D2C1E-6C2C-4F7E-9B1A-0F0D7D0B9A11",
+      "name": "kitchen",
+      "album_id": "AF2E8C3B-1234-5678-9ABC-DEF012345678/L0/040",
+      "album_title": "Kitchen",
+      "target": {
+        "type": "skylight",
+        "frame_id": "5760005",
+        "frame_name": "Living Room"
+      }
+    }
+  ],
   "poll_interval": 300
 }
 ```
 
-JSON rather than TOML: Swift has built-in `Codable`/`JSONDecoder`, so no third-party parser dependency. `album_title` and `frame_name` are display-only (for error messages and `status` output).
+The model is remindersync's: an album can feed several pairs, but a target belongs to one pair, since two pairs on one frame would each delete the other's photos as "not in my album". State is keyed on the pair's `id`, a random UUID, so renaming a pair keeps its state. `album_title` and `frame_name` are display-only. `target.type` is `skylight` for now; it's the extension point for other frame services.
 
-`photosync config` walks through:
+A config written before pairs had `album_id`, `album_title`, `frame_id` and `frame_name` at the top level. Loading one converts it in memory to a single Skylight pair with ID `default` and a name slugged from the album title (`Skylight Calendar Photos` becomes `skylight-calendar-photos`), and the next save writes the new shape.
+
+JSON rather than TOML: Swift has built-in `Codable`/`JSONDecoder`, so no third-party parser dependency.
+
+`photosync config` lists the pairs and offers `n) New pair`, `d) Delete pair`, `q) Quit`, like remindersync. There's no edit: changing a pair's album or frame is a delete and a new pair. A new pair walks through:
 
 1. List Photo Albums via PhotoKit, let the user pick one or create a new one. The menu has three sections (Create New, My Albums, Shared Albums) and each album shows its photo count, since album titles aren't unique. Regular albums are created with `PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle:)` after prompting for a name. Shared albums use PhotosUI's `PHSharedAlbumCreationViewController` (macOS 27+), the only public way to create one: Photos' AppleScript `make` command can't, and core PhotoKit has no shared-album creation request. It's a view controller, not a headless API, so `config` briefly turns into an AppKit app to show it in a window, and the user sets the title and invitees there. Two run loop details make that work from a CLI: the window's events are pumped one at a time with `Task.yield()` in between, because a nested `NSApp.run()` inside a main-actor job blocks the main dispatch queue and PhotosUI's view never draws; and the entry point restarts the main run loop itself instead of using Swift's async `main`, which calls `exit(0)` as soon as AppKit stops that run loop. The result's `albumIdentifier` isn't documented as a PhotoKit local identifier, so `config` matches it against the album list and otherwise takes the shared album that wasn't there before, retrying for a few seconds while Photos lists it. On macOS 26, `config` opens Photos and asks the user to create the album there (File > New Shared Album) and re-run `config`.
-2. If not logged in to Skylight, stop and tell the user to run `photosync login` first.
-3. List frames via `GET /api/frames`, let the user pick one.
-4. If this switches albums and PhotoSync has already synced photos, warn and ask before saving (default no). The next sync deletes everything uploaded from the old album, since it's no longer in the album being synced, and the mass-delete limit (`max(5, 25%)`) lets a small album through.
-   If it switches frames, the synced message IDs belong to the old frame: the next sync would upload everything to the new frame, leave the old frame's photos untracked, and send deletes to the wrong frame. So after the same kind of confirmation, `config` deletes PhotoSync's photos from the old frame, clears `state.db`, and the next sync uploads the album to the new frame. A frame switch covers an album switch made at the same time.
-5. If the frame already has photos, offer to start fresh (default no): delete every photo on it, including ones PhotoSync didn't upload, and clear `state.db`, so the next sync uploads the album to an empty frame. `photosync sync --start-fresh` does the same for an existing setup, after its own confirmation. It's a one-time wipe, not a mode: photos people send to the frame later are left alone.
-6. Save. If the album or frame changed, or the frame was wiped, and the daemon is installed, restart it with `launchctl kickstart -k`, since it reads the config only at startup and would otherwise keep syncing the old album until the next reboot or upgrade, then apply the switch (and its deletes) unattended.
-7. Recommend turning off new-photo notifications if the frame is a Skylight Calendar. The frames API doesn't distinguish calendars from frames, so the tip prints for every frame.
+1. If not logged in to Skylight, stop and tell the user to run `photosync login` first.
+1. List frames via `GET /api/frames` as `Name (Skylight)`, marking any that another pair already uses, and refuse those.
+1. Name the pair, defaulting to the album title slugged and made unique (`kitchen`, then `kitchen-2`).
+1. If the frame already has photos, offer to start fresh (default no): delete every photo on it, including ones PhotoSync didn't upload, so the first sync uploads the album to an empty frame. `photosync sync --start-fresh` does the same for existing pairs, after its own confirmation for each. It's a one-time wipe, not a mode: photos people send to the frame later are left alone.
+1. Save, re-reading the file first so nothing written meanwhile is lost. The daemon picks the pair up on its next sync.
+1. Recommend turning off new-photo notifications if the frame is a Skylight Calendar. The frames API doesn't distinguish calendars from frames, so the tip prints for every frame.
+
+Deleting a pair asks first (default no), then offers to remove the photos it synced from its frame (default no), and drops its state either way: the state can't be reused, since a new pair gets a new ID.
+
+The pre-pairs `config` instead edited the one album and frame in place, which needed confirmations for switching albums (the next sync deletes everything from the old album) and frames (the old frame's photos would be left untracked), and a daemon restart. With pairs, both switches are a delete and a new pair, where the delete offers to remove the old photos and the new pair offers to start fresh.
 
 Credentials (Skylight access + refresh token, device fingerprint) go in the Keychain under service `photosync`.
 
@@ -104,8 +123,10 @@ Credentials (Skylight access + refresh token, device fingerprint) go in the Keyc
 
 For each run:
 
-1. **Read the album.** Fetch all `PHAsset` objects in the configured album. If the album doesn't exist (deleted or ID changed), stop with an error.
-2. **Read state.** Load all `(asset_id, message_id)` pairs from SQLite.
+Each run re-reads `config.json` and syncs the pairs in order. A pair that fails doesn't stop the others. For each pair:
+
+1. **Read the album.** Fetch all `PHAsset` objects in the pair's album. If the album doesn't exist (deleted or ID changed), stop with an error.
+2. **Read state.** Load the pair's `(asset_id, message_id)` rows from SQLite.
 3. **Diff.**
    - **New**: asset in album, not in state → upload.
    - **Removed**: asset in state, not in album → delete from Skylight.
@@ -142,14 +163,14 @@ Deletes that didn't commit are retried. Deleting an already-deleted message retu
 
 - **Dry run.** `photosync sync --dry-run` prints the plan and writes nothing.
 - **Start fresh asks first.** It's the only operation that deletes photos PhotoSync didn't upload, so `config` and `sync --start-fresh` both show the count on the frame and ask `[y/N]` before deleting. `sync --start-fresh --dry-run` prints the count and the upload plan without asking. The mass-delete limit doesn't apply, since the user has just confirmed the count.
-- **Mass delete limit.** If a sync would delete more than `max(5, 25%)` of the synced photos, skip and report. `sync --force` overrides. Protects against an album that got wiped or an iCloud sync hiccup that temporarily empties it.
+- **Mass delete limit.** If a pair's sync would delete more than `max(5, 25%)` of its synced photos, skip that pair and report. `sync --force` overrides. Protects against an album that got wiped or an iCloud sync hiccup that temporarily empties it.
 - **All-or-nothing reads.** A PhotoKit error aborts the sync. An empty album that previously had photos is suspicious and logged as a warning (but allowed, since someone might intentionally clear it).
 - **One bad photo doesn't block the rest.** Reading the album is all-or-nothing, but a single photo that fails to export or upload (for example, an original Photos is still downloading from iCloud) is skipped, both in `sync` and the daemon, and retried on the next sync. Deletes still run. The daemon then counts the sync as failed, so a photo that keeps failing alerts after 10 minutes like any other failure. Login and Photos access errors stop the sync instead, since they'd fail every photo.
 - **Full Photos access only.** Without access, PhotoKit returns empty fetch results instead of an error, and with limited access it returns only the photos the user picked. Either would read as photos removed from the album and turn into deletes. So every read checks the authorization status first, and anything other than full access (`.authorized`) stops the sync with an error. `config` and `sync` ask for access if it hasn't been decided yet.
 
 ## Running it
 
-`photosync daemon` syncs at start, then on:
+`photosync daemon` syncs every pair at start, then on:
 
 - **PhotoKit change notifications**, debounced by 2 seconds (same as remindersync's EventKit debounce).
 - **Poll fallback**, every 5 minutes by default. PhotoKit notifications should catch everything, but iCloud sync delays or edge cases might miss a change.
@@ -198,6 +219,7 @@ The API spike is done (2026-11-16). All three endpoints are confirmed working.
 5. **Config + CLI.** Interactive config wizard, `sync`, `status`, `login` commands.
 6. **Daemon + install.** launchd agent, log rotation, alerts.
 7. **Distribution.** Build script, signing, notarization, cask, CI.
+8. **Pairs.** Several album-to-frame pairs, keyed in state by pair, converting the single-album config and state in place.
 
 ## Dismissed alternatives
 
