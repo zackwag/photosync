@@ -1,7 +1,6 @@
 import ArgumentParser
 import Foundation
 import SkylightClient
-import SyncEngine
 import State
 import Config
 import PhotoReader
@@ -14,20 +13,12 @@ struct DaemonCommand: AsyncParsableCommand {
     )
 
     mutating func run() async throws {
+        // Pairs are re-read before each sync, so ones added or deleted with `photosync config` apply
+        // without a restart. The poll interval is read once, here.
         let config = try SyncConfig.load(from: Paths.configURL)
-        let creds = try CredentialStore.load()
+        let client = try skylightClient()
         let store = try StateStore(path: Paths.stateURL.path)
         defer { store.close() }
-
-        let client = SkylightClient(
-            token: creds.token,
-            fingerprint: creds.fingerprint,
-            onRefresh: { newToken in
-                var updated = creds
-                updated.token = newToken
-                try? CredentialStore.save(updated)
-            }
-        )
 
         #if canImport(Photos)
         let reader: PhotoReading = PhotoKitReader()
@@ -83,7 +74,7 @@ struct DaemonCommand: AsyncParsableCommand {
             LogRotation.rotateIfNeeded(logPath: Paths.logURL.path)
 
             do {
-                try await syncOnce(config: config, client: client, reader: reader, store: store)
+                try await syncAll(client: client, reader: reader, store: store)
                 let action = tracker.recordSuccess()
                 if action == .recoveryAlert {
                     #if canImport(UserNotifications)
@@ -91,8 +82,7 @@ struct DaemonCommand: AsyncParsableCommand {
                     #endif
                 }
             } catch {
-                print("[\(Self.timestamp())] sync error: \(error.localizedDescription)")
-                let action = tracker.recordFailure(at: Date(), isAuthError: Self.isAuthError(error))
+                let action = tracker.recordFailure(at: Date(), isAuthError: isAuthError(error))
                 if action == .alert {
                     #if canImport(UserNotifications)
                     try? await Notifier.send(title: "PhotoSync", body: "Sync failing: \(error.localizedDescription)")
@@ -108,66 +98,24 @@ struct DaemonCommand: AsyncParsableCommand {
         }
     }
 
-    private func syncOnce(
-        config: SyncConfig, client: SkylightClient, reader: PhotoReading, store: StateStore
-    ) async throws {
-        let albumIDs = try reader.albumAssetIDs(albumID: config.albumID)
-        let records = try store.listAll()
-        let plan = SyncEngine.plan(albumAssetIDs: albumIDs, stateRecords: records, force: false)
-
-        let nonPendingCount = records.filter { !$0.pending }.count
-        if SyncEngine.massDeleteExceeded(deleteCount: plan.deletes.count, totalLinked: nonPendingCount) {
-            print("[\(Self.timestamp())] mass delete blocked: \(plan.deletes.count) of \(nonPendingCount)")
-            return
-        }
-
-        if plan.uploads.isEmpty && plan.deletes.isEmpty {
-            return
-        }
-
-        let pendingMessageIDs = Dictionary(uniqueKeysWithValues: records.filter(\.pending).map { ($0.assetID, $0.messageID) })
-
-        // One photo that won't export or upload (say, an original Photos can't download yet) mustn't
-        // hold up the rest, so it's skipped and retried next sync. The sync still fails afterwards,
-        // so a photo that keeps failing alerts like any other failure.
-        var uploadError: Error?
-        for assetID in plan.uploads {
+    /// Syncs every pair. A pair that fails doesn't stop the others; afterwards the first login or Photos
+    /// access error is thrown if there was one, since those alert right away, and otherwise the first error.
+    private func syncAll(client: SkylightClient, reader: PhotoReading, store: StateStore) async throws {
+        let pairs = try SyncConfig.load(from: Paths.configURL).pairs
+        var errors: [Error] = []
+        for pair in pairs {
             do {
-                let (data, ext) = try reader.imageData(assetID: assetID)
-                // A pending row means an earlier upload died after recording its message ID;
-                // remove that message in case its PUT landed, so the re-upload can't duplicate it.
-                if let stale = pendingMessageIDs[assetID] {
-                    try await client.deleteMessages(frameID: config.frameID, ids: [stale])
+                _ = try await syncPair(pair, client: client, reader: reader, store: store, force: false) {
+                    print("[\(Self.timestamp())] \(pair.name): \($0)")
                 }
-                let result = try await client.upload(frameID: config.frameID, ext: ext, imageData: data) { messageID in
-                    try store.insert(assetID: assetID, messageID: messageID, pending: true)
-                }
-                try store.clearPending(assetID: assetID)
-                print("[\(Self.timestamp())] uploaded \(assetID) -> \(result.messageID)")
             } catch {
-                // Login and Photos access problems fail every photo the same way, so stop there.
-                if Self.isAuthError(error) {
-                    throw error
-                }
-                print("[\(Self.timestamp())] upload failed for \(assetID), will retry: \(error.localizedDescription)")
-                uploadError = error
+                print("[\(Self.timestamp())] \(pair.name): sync error: \(error.localizedDescription)")
+                errors.append(error)
             }
         }
-
-        if !plan.deletes.isEmpty {
-            try await client.deleteMessages(frameID: config.frameID, ids: plan.deletes.map(\.messageID))
-            try store.deleteAll(assetIDs: plan.deletes.map(\.assetID))
-            print("[\(Self.timestamp())] deleted \(photos(plan.deletes.count))")
+        if let error = errors.first(where: isAuthError) ?? errors.first {
+            throw error
         }
-
-        if let uploadError {
-            throw uploadError
-        }
-    }
-
-    /// Errors that need the user to log in again or grant Photos access, which alert right away.
-    private static func isAuthError(_ error: Error) -> Bool {
-        error is CredentialError || (error as? PhotoReaderError)?.isAccessError == true
     }
 
     private func binaryChanged(_ path: String) -> Bool {

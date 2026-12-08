@@ -16,7 +16,7 @@ Or download `PhotoSync.zip` from [Releases](https://github.com/zackwag/photosync
 
 ```sh
 photosync login    # authenticate with Skylight
-photosync config   # pick or create an album (regular or shared), then pick a frame
+photosync config   # pair an album (pick or create one, regular or shared) with a frame
 photosync sync --dry-run   # preview
 photosync sync     # run it
 photosync install  # start the background daemon
@@ -29,20 +29,20 @@ Syncing to a Skylight Calendar? Turn off its new-photo notifications on the devi
 | Command | Description |
 |---------|-------------|
 | `login` | Authenticate with Skylight via OAuth |
-| `config` | Interactive setup: choose album and frame |
-| `sync` | One-shot sync (supports `--dry-run`, `--force`, `--start-fresh`) |
-| `status` | Show sync status |
+| `config` | Interactive setup: add or delete album-to-frame pairs |
+| `sync` | One-shot sync of every pair (supports `--dry-run`, `--force`, `--start-fresh`) |
+| `status` | Show each pair's sync status |
 | `install` | Install the launchd daemon |
 | `uninstall` | Remove the launchd daemon |
 | `daemon` | Run the sync loop (managed by launchd) |
 
 ## How it works
 
-The daemon polls the photo album and compares it against a local SQLite state database that maps album asset IDs to Skylight message IDs.
+Each pair syncs one album to one frame. An album can feed several frames, one pair each. The daemon watches the albums and compares each against a local SQLite state database that maps album asset IDs to Skylight message IDs, per pair.
 
 - New photos in the album are uploaded to Skylight via presigned S3 URLs.
 - Photos removed from the album are deleted from Skylight.
-- A safety limit blocks mass deletes (>25% of linked photos) unless `--force` is passed.
+- A safety limit blocks mass deletes (>25% of a pair's linked photos) unless `--force` is passed.
 - Crash recovery: uploads are tracked as "pending" in the database. If a crash happens mid-upload, the pending record is retried on the next sync.
 
 ## Data locations

@@ -9,7 +9,7 @@ import State
 struct ConfigCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "config",
-        abstract: "Interactive setup: choose an album and a Skylight frame."
+        abstract: "Interactive setup: pair albums with frames."
     )
 
     mutating func run() async throws {
@@ -18,9 +18,137 @@ struct ConfigCommand: AsyncParsableCommand {
         #else
         fatalError("PhotoSync requires macOS with Photos framework")
         #endif
-
-        // Select album
         try await reader.requestAccess()
+
+        while true {
+            let config = try loadConfig()
+            print()
+            if config.pairs.isEmpty {
+                print("No sync pairs set up.")
+            } else {
+                print("Sync pairs:")
+                for pair in config.pairs {
+                    print("  \(pair.label)")
+                }
+            }
+            print("\nn) New pair")
+            if !config.pairs.isEmpty {
+                print("d) Delete pair")
+            }
+            print("q) Quit")
+            print("> ", terminator: "")
+            // End of input quits, like q.
+            guard let choice = readLine(strippingNewline: true) else {
+                return
+            }
+            switch choice.trimmingCharacters(in: .whitespaces).lowercased() {
+            case "n":
+                try await newPair(config: config, reader: reader)
+            case "d" where !config.pairs.isEmpty:
+                try await deletePair(config: config)
+            case "q":
+                return
+            default:
+                continue
+            }
+        }
+    }
+
+    private func loadConfig() throws -> SyncConfig {
+        do {
+            return try SyncConfig.load(from: Paths.configURL)
+        } catch ConfigError.notFound {
+            return SyncConfig()
+        }
+    }
+
+    private func newPair(config: SyncConfig, reader: PhotoReading) async throws {
+        print()
+        let album = try await pickAlbum(reader: reader)
+
+        let client: SkylightClient
+        do {
+            client = try skylightClient()
+        } catch {
+            print("\nNo Skylight credentials found. Run `photosync login` first.")
+            throw ExitCode.failure
+        }
+        let frames = try await client.frames()
+        guard !frames.isEmpty else {
+            print("No Skylight frames found on this account.")
+            return
+        }
+        let targets = frames.map { SyncTarget(type: .skylight, frameID: $0.id, frameName: $0.name) }
+        print("\nFrames:\n")
+        for (i, target) in targets.enumerated() {
+            // Two pairs on one frame would delete each other's photos, so a frame belongs to one pair.
+            let owner = config.owner(of: target).map { " (used by \($0.name))" } ?? ""
+            print("  \(i + 1). \(target.label)\(owner)")
+        }
+        print()
+        var target: SyncTarget
+        while true {
+            target = targets[try readSelection(prompt: "Select frame", min: 1, max: targets.count) - 1]
+            guard let owner = config.owner(of: target) else {
+                break
+            }
+            print("\(owner.name) already syncs to \(target.frameName). Delete that pair first, or pick another frame.")
+        }
+
+        let name = try readPairName(config: config, default: config.uniqueName(slug(album.title)))
+        let pair = SyncPair(name: name, albumID: album.id, albumTitle: album.title, target: target)
+
+        // Offered for every new pair, default no, for a frame that should show only the album.
+        let onFrame = try await client.messageIDs(frameID: target.frameID)
+        let store = try StateStore(path: Paths.stateURL.path)
+        defer { store.close() }
+        if !onFrame.isEmpty {
+            print("\n\(target.frameName) has \(photos(onFrame.count)) on it. Start fresh by deleting all of them,")
+            print("including ones PhotoSync didn't upload, so the first sync uploads \(album.title) to an empty frame?")
+            if try confirm("Start fresh?") {
+                try await wipeFrame(pair, client: client, messageIDs: onFrame, store: store)
+                print("Deleted \(photos(onFrame.count)) from \(target.frameName).")
+            }
+        }
+
+        // Reloaded in case the file changed while this was waiting on input.
+        var latest = try loadConfig()
+        latest.pairs.append(pair)
+        try SyncConfig.save(latest, to: Paths.configURL)
+        print("\nSaved \(pair.label)")
+        print("The daemon picks it up on its next sync, or run `photosync sync` now.")
+        // The frames API doesn't say which devices are calendars, so this goes to everyone.
+        print("If \(target.frameName) is a Skylight Calendar, turn off its new-photo notifications on the device,")
+        print("or every synced photo pops up a notification on the calendar.")
+    }
+
+    private func deletePair(config: SyncConfig) async throws {
+        print()
+        for (i, pair) in config.pairs.enumerated() {
+            print("  \(i + 1). \(pair.label)")
+        }
+        print()
+        let pair = config.pairs[try readSelection(prompt: "Delete pair", min: 1, max: config.pairs.count) - 1]
+        guard try confirm("Delete \(pair.name)?") else {
+            return
+        }
+        let store = try StateStore(path: Paths.stateURL.path)
+        defer { store.close() }
+        let synced = try store.listAll(pairID: pair.id)
+        if !synced.isEmpty, try confirm("Also remove the \(photos(synced.count)) it synced from \(pair.target.frameName)?") {
+            try await skylightClient().deleteMessages(frameID: pair.target.frameID, ids: synced.map(\.messageID))
+            print("Removed \(photos(synced.count)) from \(pair.target.frameName).")
+        }
+        // Without its pair, the state can't be used again: a new pair gets a new ID.
+        try store.deleteAll(pairID: pair.id)
+        var latest = try loadConfig()
+        latest.pairs.removeAll { $0.id == pair.id }
+        try SyncConfig.save(latest, to: Paths.configURL)
+        print("Deleted \(pair.name).")
+    }
+
+    /// Lists albums in three sections (Create New, My Albums, Shared Albums) and returns the one picked or created.
+    private func pickAlbum(reader: PhotoReading) async throws -> (id: String, title: String) {
         let allAlbums = try reader.albums()
         let myAlbums = allAlbums.filter { !$0.shared }
         let sharedAlbums = allAlbums.filter { $0.shared }
@@ -40,91 +168,36 @@ struct ConfigCommand: AsyncParsableCommand {
         }
         print()
         let albumIndex = try readSelection(prompt: "Select album", min: 1, max: albumList.count + 2)
-        let album: (id: String, title: String)
         if albumIndex == 1 {
             let title = try readAlbumName()
-            album = (id: try reader.createAlbum(title: title), title: title)
+            let id = try reader.createAlbum(title: title)
             print("Created album \(title).")
-        } else if albumIndex == 2 {
-            album = try await createSharedAlbum(reader: reader, existing: Set(sharedAlbums.map(\.id)))
+            return (id: id, title: title)
+        }
+        if albumIndex == 2 {
+            let album = try await createSharedAlbum(reader: reader, existing: Set(sharedAlbums.map(\.id)))
             print("Created shared album \(album.title).")
-        } else {
-            album = (id: albumList[albumIndex - 3].id, title: albumList[albumIndex - 3].title)
+            return album
         }
+        return (id: albumList[albumIndex - 3].id, title: albumList[albumIndex - 3].title)
+    }
 
-        // Ensure credentials
-        let creds: SkylightCredentials
-        do {
-            creds = try CredentialStore.load()
-        } catch {
-            print("\nNo Skylight credentials found. Run `photosync login` first.")
-            throw ExitCode.failure
-        }
-
-        // Select frame
-        let client = SkylightClient(token: creds.token, fingerprint: creds.fingerprint)
-        let frames = try await client.frames()
-        guard !frames.isEmpty else {
-            print("No Skylight frames found on this account.")
-            return
-        }
-        print("\nSkylight frames:\n")
-        for (i, frame) in frames.enumerated() {
-            print("  \(i + 1). \(frame.name)")
-        }
-        print()
-        let frameIndex = try readSelection(prompt: "Select frame", min: 1, max: frames.count)
-        let frame = frames[frameIndex - 1]
-
-        // Synced photos belong to the album and frame they were synced for, so switching either
-        // needs a confirmation. A new album makes the next sync delete everything synced from the
-        // old one, and the mass-delete limit lets a small album through. A new frame would leave the
-        // old frame's photos untracked and send their deletes to the wrong frame, so they're removed
-        // from the old frame here and sync state starts over.
-        let current = try? SyncConfig.load(from: Paths.configURL)
-        let store = try StateStore(path: Paths.stateURL.path)
-        let synced = try store.listAll()
-        if let current, !synced.isEmpty, current.frameID != frame.id {
-            print("\nSwitching from \(current.frameName) to \(frame.name) removes the \(photos(synced.count)) PhotoSync")
-            print("uploaded to \(current.frameName) now, then the next sync uploads \(album.title) to \(frame.name).")
-            guard try confirm("Switch frames?") else {
-                print("Config not changed.")
-                return
+    private func readPairName(config: SyncConfig, default name: String) throws -> String {
+        while true {
+            print("Pair name [\(name)]: ", terminator: "")
+            guard let line = readLine(strippingNewline: true) else {
+                throw ValidationError("no input provided")
             }
-            try await client.deleteMessages(frameID: current.frameID, ids: synced.map(\.messageID))
-            try store.deleteAll(assetIDs: synced.map(\.assetID))
-            print("Removed \(photos(synced.count)) from \(current.frameName).")
-        } else if let current, !synced.isEmpty, current.albumID != album.id {
-            print("\nSwitching from \(current.albumTitle) to \(album.title) removes the \(photos(synced.count)) PhotoSync")
-            print("uploaded from \(current.albumTitle) from \(current.frameName) on the next sync.")
-            guard try confirm("Switch albums?") else {
-                print("Config not changed.")
-                return
+            let entered = line.trimmingCharacters(in: .whitespaces)
+            if entered.isEmpty {
+                return name
             }
-        }
-
-        // Offered at every setup, default no, for a frame that should show only the album.
-        let onFrame = try await client.messageIDs(frameID: frame.id)
-        var wiped = false
-        if !onFrame.isEmpty {
-            print("\n\(frame.name) has \(photos(onFrame.count)) on it. Start fresh by deleting all of them,")
-            print("including ones PhotoSync didn't upload, so the next sync uploads \(album.title) to an empty frame?")
-            if try confirm("Start fresh?") {
-                try await wipeFrame(client: client, frameID: frame.id, messageIDs: onFrame, store: store)
-                wiped = true
-                print("Deleted \(photos(onFrame.count)) from \(frame.name).")
+            if config.pairs.contains(where: { $0.name == entered }) {
+                print("There's already a pair named \(entered).")
+                continue
             }
+            return entered
         }
-
-        let config = SyncConfig(albumID: album.id, albumTitle: album.title, frameID: frame.id, frameName: frame.name)
-        try SyncConfig.save(config, to: Paths.configURL)
-        print("\nConfig saved: \(album.title) -> \(frame.name)")
-        if wiped || current?.albumID != album.id || current?.frameID != frame.id {
-            try restartDaemon()
-        }
-        // The frames API doesn't say which devices are calendars, so this goes to everyone.
-        print("If \(frame.name) is a Skylight Calendar, turn off its new-photo notifications on the device,")
-        print("or every synced photo pops up a notification on the calendar.")
     }
 
     /// Creates a shared album through Photos' own creation sheet, which needs macOS 27.
@@ -166,21 +239,6 @@ struct ConfigCommand: AsyncParsableCommand {
                 continue
             }
             return n
-        }
-    }
-
-    /// Restarts the daemon, if installed, since it reads the config only at startup and would
-    /// otherwise keep syncing the old album until the next reboot or upgrade.
-    private func restartDaemon() throws {
-        guard FileManager.default.fileExists(atPath: Launchd.plistURL.path) else {
-            return
-        }
-        let result = try shell("launchctl", "kickstart", "-k", "gui/\(getuid())/\(Launchd.label)")
-        if result.status == 0 {
-            print("Restarted the daemon so it syncs the new config.")
-        } else {
-            print("Couldn't restart the daemon: \(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
-            print("Restart it with `launchctl kickstart -k gui/$(id -u)/\(Launchd.label)` so it picks up the new config.")
         }
     }
 
