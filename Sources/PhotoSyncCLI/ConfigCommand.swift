@@ -1,7 +1,6 @@
 import ArgumentParser
 import AppKit
 import Foundation
-import SkylightClient
 import Config
 import PhotoReader
 import State
@@ -66,19 +65,22 @@ struct ConfigCommand: AsyncParsableCommand {
         print()
         let album = try await pickAlbum(reader: reader)
 
-        let client: SkylightClient
-        do {
-            client = try skylightClient()
-        } catch {
-            print("\nNo Skylight credentials found. Run `photosync login` first.")
+        // Frames from every service that's logged in.
+        var targets: [SyncTarget] = []
+        for kind in [SyncTarget.Kind.skylight, .aura] {
+            do {
+                targets += try await frameService(kind).targets()
+            } catch let error as CredentialError {
+                if case .notFound = error {
+                    continue
+                }
+                throw error
+            }
+        }
+        guard !targets.isEmpty else {
+            print("\nNo frames found. Log in with `photosync login` (Skylight) or `photosync login aura` first.")
             throw ExitCode.failure
         }
-        let frames = try await client.frames()
-        guard !frames.isEmpty else {
-            print("No Skylight frames found on this account.")
-            return
-        }
-        let targets = frames.map { SyncTarget(type: .skylight, frameID: $0.id, frameName: $0.name) }
         print("\nFrames:\n")
         for (i, target) in targets.enumerated() {
             // Two pairs on one frame would delete each other's photos, so a frame belongs to one pair.
@@ -99,15 +101,16 @@ struct ConfigCommand: AsyncParsableCommand {
         let pair = SyncPair(name: name, albumID: album.id, albumTitle: album.title, target: target)
 
         // Offered for every new pair, default no, for a frame that should show only the album.
-        let onFrame = try await client.messageIDs(frameID: target.frameID)
+        let service = try frameService(target.type)
+        let onFrame = try await service.photoCount(frameID: target.frameID)
         let store = try StateStore(path: Paths.stateURL.path)
         defer { store.close() }
-        if !onFrame.isEmpty {
-            print("\n\(target.frameName) has \(photos(onFrame.count)) on it. Start fresh by deleting all of them,")
+        if onFrame > 0 {
+            print("\n\(target.frameName) has \(photos(onFrame)) on it. Start fresh by removing all of them,")
             print("including ones PhotoSync didn't upload, so the first sync uploads \(album.title) to an empty frame?")
             if try confirm("Start fresh?") {
-                try await wipeFrame(pair, client: client, messageIDs: onFrame, store: store)
-                print("Deleted \(photos(onFrame.count)) from \(target.frameName).")
+                try await wipeFrame(pair, service: service, store: store)
+                print("Removed \(photos(onFrame)) from \(target.frameName).")
             }
         }
 
@@ -117,9 +120,14 @@ struct ConfigCommand: AsyncParsableCommand {
         try SyncConfig.save(latest, to: Paths.configURL)
         print("\nSaved \(pair.label)")
         print("The daemon picks it up on its next sync, or run `photosync sync` now.")
-        // The frames API doesn't say which devices are calendars, so this goes to everyone.
-        print("If \(target.frameName) is a Skylight Calendar, turn off its new-photo notifications on the device,")
-        print("or every synced photo pops up a notification on the calendar.")
+        switch target.type {
+        case .skylight:
+            // The frames API doesn't say which devices are calendars, so this goes to every Skylight frame.
+            print("If \(target.frameName) is a Skylight Calendar, turn off its new-photo notifications on the device,")
+            print("or every synced photo pops up a notification on the calendar.")
+        case .aura:
+            print("Aura may notify \(target.frameName)'s other members about each synced photo, like photos added in the app.")
+        }
     }
 
     private func deletePair(config: SyncConfig) async throws {
@@ -136,7 +144,7 @@ struct ConfigCommand: AsyncParsableCommand {
         defer { store.close() }
         let synced = try store.listAll(pairID: pair.id)
         if !synced.isEmpty, try confirm("Also remove the \(photos(synced.count)) it synced from \(pair.target.frameName)?") {
-            try await skylightClient().deleteMessages(frameID: pair.target.frameID, ids: synced.map(\.messageID))
+            try await frameService(pair.target.type).delete(frameID: pair.target.frameID, ids: synced.map(\.messageID))
             print("Removed \(photos(synced.count)) from \(pair.target.frameName).")
         }
         // Without its pair, the state can't be used again: a new pair gets a new ID.

@@ -52,7 +52,7 @@ public final class PhotoKitReader: PhotoReading, @unchecked Sendable {
         return ids
     }
 
-    public func imageData(assetID: String) throws -> (data: Data, ext: String) {
+    public func imageData(assetID: String) throws -> (data: Data, ext: String, takenAt: Date?) {
         try checkAccess()
         let result = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil)
         guard let asset = result.firstObject else {
@@ -86,7 +86,7 @@ public final class PhotoKitReader: PhotoReading, @unchecked Sendable {
         }
 
         let ext = extensionForUTType(uti ?? "")
-        return (data: data, ext: ext)
+        return (data: data, ext: ext, takenAt: asset.creationDate)
     }
 
     // MARK: - Private

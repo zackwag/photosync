@@ -1,6 +1,5 @@
 import ArgumentParser
 import Foundation
-import SkylightClient
 import SyncEngine
 import State
 import Config
@@ -27,7 +26,6 @@ struct SyncCommand: AsyncParsableCommand {
             print("No pairs set up. Run `photosync config` to pair an album with a frame.")
             return
         }
-        let client = try skylightClient()
         let store = try StateStore(path: Paths.stateURL.path)
         defer { store.close() }
 
@@ -42,7 +40,7 @@ struct SyncCommand: AsyncParsableCommand {
         for pair in config.pairs {
             print("\(pair.label)")
             do {
-                try await sync(pair, client: client, reader: reader, store: store)
+                try await sync(pair, service: frameService(pair.target.type), reader: reader, store: store)
             } catch {
                 if isAuthError(error) {
                     throw error
@@ -56,22 +54,22 @@ struct SyncCommand: AsyncParsableCommand {
         }
     }
 
-    private func sync(_ pair: SyncPair, client: SkylightClient, reader: PhotoReading, store: StateStore) async throws {
+    private func sync(_ pair: SyncPair, service: any FrameService, reader: PhotoReading, store: StateStore) async throws {
         let frameName = pair.target.frameName
         var records = try store.listAll(pairID: pair.id)
         if startFresh {
-            let onFrame = try await client.messageIDs(frameID: pair.target.frameID)
+            let onFrame = try await service.photoCount(frameID: pair.target.frameID)
             if dryRun {
-                print("  Would delete all \(photos(onFrame.count)) on \(frameName), then:")
+                print("  Would remove all \(photos(onFrame)) from \(frameName), then:")
             } else {
-                print("  This deletes all \(photos(onFrame.count)) on \(frameName), including ones PhotoSync")
+                print("  This removes all \(photos(onFrame)) from \(frameName), including ones PhotoSync")
                 print("  didn't upload, then uploads \(pair.albumTitle).")
                 guard try confirm("  Start fresh?") else {
                     print("  Nothing changed.")
                     return
                 }
-                try await wipeFrame(pair, client: client, messageIDs: onFrame, store: store)
-                print("  Deleted \(photos(onFrame.count)) from \(frameName).")
+                try await wipeFrame(pair, service: service, store: store)
+                print("  Removed \(photos(onFrame)) from \(frameName).")
             }
             records = [] // plan as if nothing were synced
         }
@@ -88,7 +86,7 @@ struct SyncCommand: AsyncParsableCommand {
             return
         }
 
-        let result = try await syncPair(pair, client: client, reader: reader, store: store, force: force) { print("  \($0)") }
+        let result = try await syncPair(pair, service: service, reader: reader, store: store, force: force) { print("  \($0)") }
         guard let plan = result.plan else {
             print("  Run with --force to override.")
             return

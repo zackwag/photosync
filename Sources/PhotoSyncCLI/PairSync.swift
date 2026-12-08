@@ -1,7 +1,6 @@
 import Config
 import Foundation
 import PhotoReader
-import SkylightClient
 import State
 import SyncEngine
 
@@ -18,7 +17,7 @@ struct PairSyncResult {
 /// Photos access problems fail every photo the same way, so those are thrown right away.
 func syncPair(
     _ pair: SyncPair,
-    client: SkylightClient,
+    service: any FrameService,
     reader: PhotoReading,
     store: StateStore,
     force: Bool,
@@ -39,17 +38,18 @@ func syncPair(
     var uploadError: Error?
     for assetID in plan.uploads {
         do {
-            let (data, ext) = try reader.imageData(assetID: assetID)
-            // A pending row means an earlier upload died after recording its message ID;
-            // remove that message in case its PUT landed, so the re-upload can't duplicate it.
+            let (data, ext, takenAt) = try reader.imageData(assetID: assetID)
+            // A pending row means an earlier upload died after recording its ID;
+            // remove that photo in case the upload landed, so the re-upload can't duplicate it.
             if let stale = pendingMessageIDs[assetID] {
-                try await client.deleteMessages(frameID: frameID, ids: [stale])
+                try await service.delete(frameID: frameID, ids: [stale])
             }
-            let result = try await client.upload(frameID: frameID, ext: ext, imageData: data) { messageID in
-                try store.insert(pairID: pair.id, assetID: assetID, messageID: messageID, pending: true)
+            let photo = ExportedPhoto(data: data, ext: ext, takenAt: takenAt)
+            let id = try await service.upload(photo, frameID: frameID) { id in
+                try store.insert(pairID: pair.id, assetID: assetID, messageID: id, pending: true)
             }
             try store.clearPending(pairID: pair.id, assetID: assetID)
-            log("uploaded \(assetID) -> \(result.messageID)")
+            log("uploaded \(assetID) -> \(id)")
         } catch {
             if isAuthError(error) {
                 throw error
@@ -60,7 +60,7 @@ func syncPair(
     }
 
     if !plan.deletes.isEmpty {
-        try await client.deleteMessages(frameID: frameID, ids: plan.deletes.map(\.messageID))
+        try await service.delete(frameID: frameID, ids: plan.deletes.map(\.messageID))
         try store.deleteAll(pairID: pair.id, assetIDs: plan.deletes.map(\.assetID))
         log("deleted \(photos(plan.deletes.count))")
     }
@@ -71,12 +71,10 @@ func syncPair(
     return PairSyncResult(plan: plan, linked: try store.listAll(pairID: pair.id).count)
 }
 
-/// Deletes the given photos from the pair's frame (callers pass everything on it) and clears the pair's
+/// Takes every photo off the pair's frame, including ones PhotoSync didn't upload, and clears the pair's
 /// sync state, so the next sync uploads the whole album.
-func wipeFrame(_ pair: SyncPair, client: SkylightClient, messageIDs: [String], store: StateStore) async throws {
-    if !messageIDs.isEmpty {
-        try await client.deleteMessages(frameID: pair.target.frameID, ids: messageIDs)
-    }
+func wipeFrame(_ pair: SyncPair, service: any FrameService, store: StateStore) async throws {
+    try await service.clear(frameID: pair.target.frameID)
     try store.deleteAll(pairID: pair.id)
 }
 
@@ -85,16 +83,3 @@ func isAuthError(_ error: Error) -> Bool {
     error is CredentialError || (error as? PhotoReaderError)?.isAccessError == true
 }
 
-/// Loads the Skylight login and returns a client that saves refreshed tokens back to the Keychain.
-func skylightClient() throws -> SkylightClient {
-    let creds = try CredentialStore.load()
-    return SkylightClient(
-        token: creds.token,
-        fingerprint: creds.fingerprint,
-        onRefresh: { newToken in
-            var updated = creds
-            updated.token = newToken
-            try? CredentialStore.save(updated)
-        }
-    )
-}

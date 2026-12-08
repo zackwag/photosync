@@ -7,8 +7,8 @@ public protocol PhotoReading: Sendable {
     func requestAccess() async throws
     /// Returns all asset IDs in the given album.
     func albumAssetIDs(albumID: String) throws -> Set<String>
-    /// Returns the image data and file extension for an asset.
-    func imageData(assetID: String) throws -> (data: Data, ext: String)
+    /// Returns the image data and file extension for an asset, and when it was taken.
+    func imageData(assetID: String) throws -> (data: Data, ext: String, takenAt: Date?)
     /// Lists all user albums, with whether each is a Shared Album and how many photos it holds.
     func albums() throws -> [(id: String, title: String, shared: Bool, photoCount: Int)]
     /// Creates a regular album and returns its ID. PhotoKit can't create Shared Albums.

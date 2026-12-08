@@ -2,7 +2,7 @@
 
 ## Project overview
 
-PhotoSync syncs an iCloud Photo Album to a Skylight frame: one-way push with deletion sync. Apple Photos is the source of truth, read through PhotoKit. The Skylight API is reached through a Swift REST client.
+PhotoSync syncs iCloud Photo Albums to Skylight and Aura frames as named pairs: one-way push with deletion sync. Apple Photos is the source of truth, read through PhotoKit. Skylight is reached through a Swift REST client in this repo, Aura through the [auraframes-swift](https://github.com/zackwag/auraframes-swift) package.
 
 It's a Swift CLI (`photosync`) that also runs as a launchd daemon. Releases ship it as `PhotoSync.app`, signed with a Developer ID and notarized, through the `zackwag/tap` Homebrew cask.
 
@@ -11,7 +11,8 @@ It's a Swift CLI (`photosync`) that also runs as a launchd daemon. Releases ship
 ## Setup
 
 - macOS 26+ on Apple silicon to run; building needs Xcode 27 (the macOS 27 SDK), for PhotosUI's shared album creation. PhotoKit requires macOS. CI uses the `xcode-27` runner.
-- A Mac with Photos access and a Skylight login. Skylight tokens live in the Keychain (service `photosync`), and `photosync login` creates them.
+- A Mac with Photos access and a Skylight or Aura login. Logins live in the Keychain (service `photosync`, accounts `skylight` and `aura`); `photosync login` and `photosync login aura` create them.
+- `Package.resolved` pins `swift-collections` to 1.6.0: 1.7 doesn't compile on the Swift 6.4 toolchain (it needs an experimental `BorrowingSequence` feature). Keep the pin when updating packages.
 - User data lives in `~/Library/Application Support/PhotoSync/` (`config.json` and `state.db`), and the daemon logs to `~/Library/Logs/PhotoSync/daemon.log`.
 
 ## Build / Run
@@ -43,8 +44,8 @@ swift test
 - `Sources/Config/`: JSON config, Keychain credentials, file paths.
 - `Sources/PhotoReader/`: PhotoKit reader, UTType mapping, change observer.
 - `Sources/Notify/`: macOS UserNotifications.
-- `Sources/PhotoSyncCLI/`: CLI entry point and all commands.
-- `Tests/`: Unit tests for each module.
+- `Sources/PhotoSyncCLI/`: CLI entry point, all commands, `PairSync.swift` (one pair's sync, shared by `sync` and `daemon`) and `FrameService.swift` (the Skylight and Aura targets).
+- `Tests/`: Unit tests for each module. `PhotoSyncCLITests` covers `AuraService` with a stub transport.
 - `packaging/`: Info.plist, entitlements, and the app icon. `make-icon.swift` draws the icon, and `scripts/make-icon.sh` regenerates `AppIcon.icns` and `AppIcon.png` from it.
 - `scripts/`: build-app.sh, make-icon.sh.
 - `docs/`: design.md, plan.md.
