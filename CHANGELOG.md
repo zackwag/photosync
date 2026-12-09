@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.4](https://github.com/zackwag/photosync/compare/v0.2.3...v0.2.4) (2026-12-09)
+
+
+### Features
+
+* sync several albums to several frames as named pairs ([#19](https://github.com/zackwag/photosync/issues/19)) ([509289d](https://github.com/zackwag/photosync/commit/509289def2ccdd444ae391e75e14ff566661fc76))
+* sync to Aura frames ([#21](https://github.com/zackwag/photosync/issues/21)) ([caa58ca](https://github.com/zackwag/photosync/commit/caa58cafcedb70b50dc5d95e13940f274542a744))
+
 ## [0.2.3](https://github.com/zackwag/photosync/compare/v0.2.2...v0.2.3) (2026-12-06)
 
 
