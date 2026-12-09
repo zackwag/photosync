@@ -124,10 +124,12 @@ public struct SyncPair: Codable, Sendable, Equatable {
 public struct SyncTarget: Codable, Sendable, Equatable {
     public enum Kind: String, Codable, Sendable {
         case skylight
+        case aura
 
         public var displayName: String {
             switch self {
             case .skylight: "Skylight"
+            case .aura: "Aura"
             }
         }
     }

@@ -1,19 +1,18 @@
 # PhotoSync design
 
-How PhotoSync keeps an iCloud Photo Album and a Skylight frame's photos in sync — one-way, album to frame.
+How PhotoSync keeps iCloud Photo Albums and Skylight and Aura frames' photos in sync — one-way, album to frame.
 
 ## Goals
 
-- Watch one iCloud Photo Album and push its photos to one Skylight frame. A photo added to the album appears on the frame. A photo removed from the album is deleted from the frame.
+- Watch iCloud Photo Albums and push each one's photos to one or more frames, on Skylight or Aura. A photo added to an album appears on its frames. A photo removed from the album is deleted from them.
 - The album is the single source of truth. The same album can also feed an Apple HomeView natively, so the user manages one collection for multiple displays.
 - Run as a launchd daemon, like remindersync, with the same signing, notarization and Homebrew cask distribution.
 
 ## Non-goals
 
-- Two-way sync. Photos added directly on the Skylight (via the Skylight app or email) are not pulled back into the album.
-- Syncing multiple albums to multiple frames in one config. One album, one frame. A second pair is a second config entry and a future enhancement.
-- Video sync. The Skylight API accepts video, but the upload and display behavior is unverified. Photos only for now.
-- Captions, albums on the Skylight side, slideshow settings, or likes. Just the photos.
+- Two-way sync. Photos added directly on a frame (via the Skylight or Aura app, or email) are not pulled back into the album.
+- Video sync. The Skylight and Aura APIs accept video, but the upload and display behavior is unverified. Photos only for now.
+- Captions, albums on the frame service's side, slideshow settings, or likes. Just the photos.
 
 ## Facts this is built on
 
@@ -36,13 +35,28 @@ From the Skylight Android APK (v2.32.0, decompiled with jadx), confirmed against
 | `PHAsset.localIdentifier` is stable across app launches and iCloud sync. | Used as the key in state to track which assets have been uploaded. |
 | `PHImageManager.requestImageDataAndOrientation` returns the full-resolution image data and UTType. | Used to get the bytes for upload. HEIC assets are uploaded as-is (the Skylight app maps heif→heic, so the frame accepts it). |
 
+### Aura
+
+Aura's API (`api.pushd.com`) is reached through [auraframes-swift](https://github.com/zackwag/auraframes-swift), generated from an OpenAPI spec recovered from the Aura Android app (4.7.4570) and checked against a live account. The facts PhotoSync relies on:
+
+| Fact | Consequence |
+| --- | --- |
+| Login is email and password (`POST /v5/login.json`). The `auth_token` is an opaque 32-character hex string, not a JWT, and the response has no expiry. The app has no refresh flow and never stores the password; any `401` whose body has `"logout": true` signs the user out. (Checked 2026-12-06.) | `login aura` keeps the token and device IDs in the Keychain, never the password. A `401` is a sign-out: the pair fails with an auth error, which alerts right away, until `photosync login aura` is run again. |
+| Uploading is three calls: an S3 `PUT` to `images.senseapp.co` with credentials from Aura's unauthenticated Cognito identity pool, `batchUpdateAssets` with the S3 key and a `local_identifier` the client chooses, then `selectFrameAssets` to put the asset on a frame. Verified live. | `AuraClient.uploadPhoto` does the first two; PhotoSync then selects the asset on the pair's frame. |
+| `selectFrameAssets` with just an `asset_id` returns `200` and does nothing; it needs the owner's `user_id` too. | Every select and remove sends both. |
+| Uploads are JPEG: the key is `<uuid>.jpg` and the app sends `image/jpeg`. | PhotoSync re-encodes every photo as an upright JPEG (ImageIO, quality 0.9, full size, orientation applied and metadata kept) and sends the asset's creation date as `taken_at`. |
+| Uploaded photos are publicly readable by their random S3 key, as the app's are. | Same exposure as uploading through the app. |
+| `DELETE /v5/assets/{id}.json` and `POST /v5/assets/destroy_by_local_identifier.json` delete an asset: it `404`s and its S3 object stops being publicly readable within a second. Neither is in the Android app; they come from third-party clients of the iOS app, and both were verified live (2026-12-06). `removeFrameAssets` only takes an asset off a frame. | Deletion sync deletes PhotoSync's uploads outright. |
+| Adding a photo to a frame may post an "added a photo" activity and notify the frame's members, as adding through the app does. | `config` warns about it for Aura pairs. |
+
 ## Architecture
 
 ```text
-iCloud Photo Album ──PhotoKit──▶ PhotoSync daemon ──Skylight API──▶ Skylight frame
-                                       │
+                                                ┌──Skylight API──▶ Skylight frame
+iCloud Photo Album ──PhotoKit──▶ PhotoSync daemon ┤
+                                       │          └──Aura API──────▶ Aura frame
                                    state.db
-                              (asset ID → message ID)
+                         (pair, asset ID → photo ID)
 ```
 
 One-way push. The daemon reads the album, diffs against its state, uploads new photos, deletes removed ones, and updates state. PhotoKit change notifications trigger a sync; a configurable poll interval is the fallback.
@@ -54,7 +68,8 @@ One-way push. The daemon reads the album, diffs against its state, uploads new p
 - **PhotoReader**: reads a Photo Album's assets via PhotoKit. Lists assets, fetches image data, observes changes.
 - **SyncEngine**: the diff logic. Given the album's asset IDs and the state's mappings, produces a plan: uploads and deletes. No PhotoKit or Skylight dependency — takes arrays and returns actions, testable in isolation.
 - **State**: SQLite state store via the raw SQLite3 C API (ships with macOS, no dependency). Maps `(asset_local_identifier)` → `(skylight_message_id, uploaded_at)`. One table, simple keyed lookups — GRDB would be overkill.
-- **Config**: reads and writes `config.json` via `Codable`/`JSONDecoder` (built-in, no TOML dependency).
+- **Config**: reads and writes `config.json` via `Codable`/`JSONDecoder` (built-in, no TOML dependency), and the Keychain logins.
+- **FrameService** (in PhotoSyncCLI): the one interface the sync uses for a target: list frames, count and clear a frame's photos, upload, delete. `SkylightService` wraps SkylightClient; `AuraService` wraps auraframes-swift and rewrites its errors before they're logged, since the OpenAPI runtime's errors describe the whole request, auth token included.
 
 ### State
 
@@ -64,7 +79,7 @@ SQLite in `~/Library/Application Support/PhotoSync/state.db`:
 CREATE TABLE photo (
     pair_id     TEXT NOT NULL,  -- SyncPair.id from config.json
     asset_id    TEXT NOT NULL,  -- PHAsset.localIdentifier
-    message_id  TEXT NOT NULL,  -- Skylight message ID (from presigned URL metadata)
+    message_id  TEXT NOT NULL,  -- the target's photo ID: Skylight message ID, or the Aura local identifier PhotoSync chose
     pending     INTEGER NOT NULL DEFAULT 0,  -- 1 = upload_urls called, PUT not confirmed
     PRIMARY KEY (pair_id, asset_id)
 );
@@ -106,12 +121,11 @@ JSON rather than TOML: Swift has built-in `Codable`/`JSONDecoder`, so no third-p
 `photosync config` lists the pairs and offers `n) New pair`, `d) Delete pair`, `q) Quit`, like remindersync. There's no edit: changing a pair's album or frame is a delete and a new pair. A new pair walks through:
 
 1. List Photo Albums via PhotoKit, let the user pick one or create a new one. The menu has three sections (Create New, My Albums, Shared Albums) and each album shows its photo count, since album titles aren't unique. Regular albums are created with `PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle:)` after prompting for a name. Shared albums use PhotosUI's `PHSharedAlbumCreationViewController` (macOS 27+), the only public way to create one: Photos' AppleScript `make` command can't, and core PhotoKit has no shared-album creation request. It's a view controller, not a headless API, so `config` briefly turns into an AppKit app to show it in a window, and the user sets the title and invitees there. Two run loop details make that work from a CLI: the window's events are pumped one at a time with `Task.yield()` in between, because a nested `NSApp.run()` inside a main-actor job blocks the main dispatch queue and PhotosUI's view never draws; and the entry point restarts the main run loop itself instead of using Swift's async `main`, which calls `exit(0)` as soon as AppKit stops that run loop. The result's `albumIdentifier` isn't documented as a PhotoKit local identifier, so `config` matches it against the album list and otherwise takes the shared album that wasn't there before, retrying for a few seconds while Photos lists it. On macOS 26, `config` opens Photos and asks the user to create the album there (File > New Shared Album) and re-run `config`.
-1. If not logged in to Skylight, stop and tell the user to run `photosync login` first.
-1. List frames via `GET /api/frames` as `Name (Skylight)`, marking any that another pair already uses, and refuse those.
+1. List the frames of every service that's logged in (Skylight's `GET /api/frames`, Aura's `listFrames`) as `Name (Skylight)` or `Name (Aura)`, marking any that another pair already uses, and refuse those. If no service is logged in, stop and point at `photosync login` and `photosync login aura`.
 1. Name the pair, defaulting to the album title slugged and made unique (`kitchen`, then `kitchen-2`).
-1. If the frame already has photos, offer to start fresh (default no): delete every photo on it, including ones PhotoSync didn't upload, so the first sync uploads the album to an empty frame. `photosync sync --start-fresh` does the same for existing pairs, after its own confirmation for each. It's a one-time wipe, not a mode: photos people send to the frame later are left alone.
+1. If the frame already has photos, offer to start fresh (default no): remove every photo on it, including ones PhotoSync didn't upload, so the first sync uploads the album to an empty frame. On Skylight that deletes them. On Aura it takes them off the frame with `removeFrameAssets` (owner ID included, 100 per request), and they stay in their owners' accounts, since other members' photos aren't PhotoSync's to delete. `photosync sync --start-fresh` does the same for existing pairs, after its own confirmation for each. It's a one-time wipe, not a mode: photos people send to the frame later are left alone.
 1. Save, re-reading the file first so nothing written meanwhile is lost. The daemon picks the pair up on its next sync.
-1. Recommend turning off new-photo notifications if the frame is a Skylight Calendar. The frames API doesn't distinguish calendars from frames, so the tip prints for every frame.
+1. For a Skylight frame, recommend turning off new-photo notifications if it's a Skylight Calendar. The frames API doesn't distinguish calendars from frames, so the tip prints for every Skylight frame. For an Aura frame, warn that Aura may notify the frame's other members about each synced photo.
 
 Deleting a pair asks first (default no), then offers to remove the photos it synced from its frame (default no), and drops its state either way: the state can't be reused, since a new pair gets a new ID.
 
@@ -159,10 +173,12 @@ The next sync can't cheaply tell these apart: a new message takes ~5 seconds to 
 
 Deletes that didn't commit are retried. Deleting an already-deleted message returns the empty array `[]`, which is fine.
 
+Aura works the same way with a different ID. Its asset ID only exists after `batchUpdateAssets`, but the `local_identifier` is PhotoSync's own (`photosync-<uuid>`), so that's what's recorded as pending before the S3 `PUT` and stored as the photo's ID. A pending row's photo is removed with `destroyAssetByLocalIdentifier`, which also covers an upload that died before the asset existed: a `404` there counts as already gone.
+
 ### Safety limits
 
 - **Dry run.** `photosync sync --dry-run` prints the plan and writes nothing.
-- **Start fresh asks first.** It's the only operation that deletes photos PhotoSync didn't upload, so `config` and `sync --start-fresh` both show the count on the frame and ask `[y/N]` before deleting. `sync --start-fresh --dry-run` prints the count and the upload plan without asking. The mass-delete limit doesn't apply, since the user has just confirmed the count.
+- **Start fresh asks first.** It's the only operation that removes photos PhotoSync didn't upload, so `config` and `sync --start-fresh` both show the count on the frame and ask `[y/N]` before deleting. `sync --start-fresh --dry-run` prints the count and the upload plan without asking. The mass-delete limit doesn't apply, since the user has just confirmed the count.
 - **Mass delete limit.** If a pair's sync would delete more than `max(5, 25%)` of its synced photos, skip that pair and report. `sync --force` overrides. Protects against an album that got wiped or an iCloud sync hiccup that temporarily empties it.
 - **All-or-nothing reads.** A PhotoKit error aborts the sync. An empty album that previously had photos is suspicious and logged as a warning (but allowed, since someone might intentionally clear it).
 - **One bad photo doesn't block the rest.** Reading the album is all-or-nothing, but a single photo that fails to export or upload (for example, an original Photos is still downloading from iCloud) is skipped, both in `sync` and the daemon, and retried on the next sync. Deletes still run. The daemon then counts the sync as failed, so a photo that keeps failing alerts after 10 minutes like any other failure. Login and Photos access errors stop the sync instead, since they'd fail every photo.
@@ -191,7 +207,7 @@ The main thread runs a `CFRunLoop` (needed for PhotoKit change notifications, sa
 Same strategy as remindersync: native macOS notifications via UserNotifications framework from the app bundle.
 
 - After 10 minutes of consecutive failures.
-- Immediately on auth failure (expired Skylight login) or Photos access denied.
+- Immediately on auth failure (expired Skylight login, Aura sign-out, or a pair whose service isn't logged in) or Photos access denied.
 - Once per failure streak.
 - When it recovers after alerting.
 
@@ -229,6 +245,8 @@ The API spike is done (2026-11-16). All three endpoints are confirmed working.
 | Python with pyicloud | Uses iCloud web APIs, which risk the `-20209` account lock (same reason remindersync dismissed it). PhotoKit is the supported path. |
 | Shared Go skylight/ package | Different language (Swift), different repo. The Skylight API surface for photos is small (3 endpoints). Reimplementing in Swift is less work than maintaining a cross-language bridge. |
 | Two-way sync | The album is the single source of truth, also feeding an Apple HomeView. Pulling Skylight photos into the album would pollute it with photos from other family members using the Skylight app directly. |
+| Storing the Aura password to log back in unattended | Aura has no refresh flow, so a stored password is the only way the daemon could recover from a sign-out by itself. But it's a reusable credential on disk to cover a case the Aura app itself doesn't handle (it sends the user back to the login screen), and the token showed no sign of expiring. A sign-out alerts instead. |
+| Storing Aura's asset ID instead of a local identifier | The asset ID only exists after `batchUpdateAssets`, so a crash between the S3 `PUT` and that call would leave nothing to clean up with. The local identifier is chosen first, and `destroyAssetByLocalIdentifier` deletes by it. |
 | Image resizing before upload | The native Skylight Android app uploads originals. The frame or backend handles display sizing. Adding resizing is complexity for no clear benefit, and risks quality loss. |
 | Core Data for state | SQLite is simpler for this shape (one table, keyed lookups, per-row transactions). Core Data's object graph and migration tooling are overkill. |
 | JSON file for state | Same reasoning as remindersync: SQLite gives per-item transactions and safe concurrent reads for `status`. |

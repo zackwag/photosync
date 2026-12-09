@@ -1,6 +1,5 @@
 import ArgumentParser
 import Foundation
-import SkylightClient
 import State
 import Config
 import PhotoReader
@@ -16,7 +15,6 @@ struct DaemonCommand: AsyncParsableCommand {
         // Pairs are re-read before each sync, so ones added or deleted with `photosync config` apply
         // without a restart. The poll interval is read once, here.
         let config = try SyncConfig.load(from: Paths.configURL)
-        let client = try skylightClient()
         let store = try StateStore(path: Paths.stateURL.path)
         defer { store.close() }
 
@@ -74,7 +72,7 @@ struct DaemonCommand: AsyncParsableCommand {
             LogRotation.rotateIfNeeded(logPath: Paths.logURL.path)
 
             do {
-                try await syncAll(client: client, reader: reader, store: store)
+                try await syncAll(reader: reader, store: store)
                 let action = tracker.recordSuccess()
                 if action == .recoveryAlert {
                     #if canImport(UserNotifications)
@@ -100,12 +98,14 @@ struct DaemonCommand: AsyncParsableCommand {
 
     /// Syncs every pair. A pair that fails doesn't stop the others; afterwards the first login or Photos
     /// access error is thrown if there was one, since those alert right away, and otherwise the first error.
-    private func syncAll(client: SkylightClient, reader: PhotoReading, store: StateStore) async throws {
+    private func syncAll(reader: PhotoReading, store: StateStore) async throws {
         let pairs = try SyncConfig.load(from: Paths.configURL).pairs
         var errors: [Error] = []
         for pair in pairs {
             do {
-                _ = try await syncPair(pair, client: client, reader: reader, store: store, force: false) {
+                // Made per sync, so a new login applies without a restart.
+                let service = try frameService(pair.target.type)
+                _ = try await syncPair(pair, service: service, reader: reader, store: store, force: false) {
                     print("[\(Self.timestamp())] \(pair.name): \($0)")
                 }
             } catch {
