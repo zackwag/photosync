@@ -118,7 +118,7 @@ jobs:
 
             url "https://github.com/zackwag/photosync/releases/download/v#{version}/PhotoSync.zip"
             name "PhotoSync"
-            desc "Sync an iCloud Photo Album to a Skylight frame"
+            desc "Sync iCloud Photo Albums to Skylight and Aura frames"
             homepage "https://github.com/zackwag/photosync"
 
             depends_on arch: :arm64
@@ -140,12 +140,16 @@ jobs:
 
             caveats <<~EOS
               Log in, pick an album and a frame, then run the daemon in the background:
-                photosync login
+                photosync login         # Skylight
+                photosync login aura    # Aura
                 photosync config
                 photosync install
 
               Syncing to a Skylight Calendar? Turn off its new-photo notifications
               on the device, or every synced photo pops up a notification.
+
+              Syncing to an Aura frame? Aura may notify the frame's other members
+              about each synced photo.
 
               Before uninstalling, stop the daemon with \`photosync uninstall\`,
               or uninstall with \`brew uninstall --zap photosync\`.
