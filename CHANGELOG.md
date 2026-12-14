@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.5](https://github.com/zackwag/photosync/compare/v0.2.4...v0.2.5) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** bump github.com/zackwag/auraframes-swift from 0.2.0 to 0.2.1 in the minor-and-patch group ([#26](https://github.com/zackwag/photosync/issues/26)) ([ea3bf78](https://github.com/zackwag/photosync/commit/ea3bf7868c8b08d6c78dc9fe5e82f4709a777d1d))
+
 ## [0.2.4](https://github.com/zackwag/photosync/compare/v0.2.3...v0.2.4) (2026-12-09)
 
 
