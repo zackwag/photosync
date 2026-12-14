@@ -1,13 +1,13 @@
 {
-  "originHash" : "2540bc2a063a31b1c2e2621262035f14a2081315ea54ea92b4875ac9738e8d77",
+  "originHash" : "1031517b086e88123f254840151287f9104de1e6979cb92565d77eabf8ef61d8",
   "pins" : [
     {
       "identity" : "auraframes-swift",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/zackwag/auraframes-swift",
       "state" : {
-        "revision" : "78fe61ed0c5882cd6cafe562e2a703a2de5ab13c",
-        "version" : "0.2.0"
+        "revision" : "c4b916bb5ceff23ec2c04b7832fd76ea99b86382",
+        "version" : "0.2.1"
       }
     },
     {
