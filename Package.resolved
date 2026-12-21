@@ -1,5 +1,5 @@
 {
-  "originHash" : "1031517b086e88123f254840151287f9104de1e6979cb92565d77eabf8ef61d8",
+  "originHash" : "5d8b46d00062629d52ddea60c0b218ba61f9b723be6c51f206f943566af4e254",
   "pins" : [
     {
       "identity" : "auraframes-swift",
@@ -51,8 +51,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-http-types",
       "state" : {
-        "revision" : "bff4b6903cdc99dda49649dd52f46c11cfd3ed50",
-        "version" : "1.8.0"
+        "revision" : "622ede3abceeb0e842ff67f711a945042e6b911f",
+        "version" : "1.9.0"
       }
     },
     {
