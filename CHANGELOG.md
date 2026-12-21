@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.6](https://github.com/zackwag/photosync/compare/v0.2.5...v0.2.6) (2026-12-21)
+
+
+### Bug Fixes
+
+* **deps:** bump github.com/apple/swift-http-types from 1.8.0 to 1.9.0 in the minor-and-patch group ([#28](https://github.com/zackwag/photosync/issues/28)) ([e6d14fc](https://github.com/zackwag/photosync/commit/e6d14fc384e110e169098f71996b5bcd19445894))
+
 ## [0.2.5](https://github.com/zackwag/photosync/compare/v0.2.4...v0.2.5) (2026-12-14)
 
 
