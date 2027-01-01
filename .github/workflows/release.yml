@@ -152,7 +152,7 @@ jobs:
               about each synced photo.
 
               Before uninstalling, stop the daemon with \`photosync uninstall\`,
-              or uninstall with \`brew uninstall --zap photosync\`.
+              or uninstall with \`brew uninstall --zap zackwag/tap/photosync\`.
             EOS
           end
           EOF

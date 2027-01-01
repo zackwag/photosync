@@ -78,7 +78,7 @@ Skylight is reached through a client in this repo. Aura uses [auraframes-swift](
 | Logins | macOS Keychain, service `photosync` |
 | Background agent | `~/Library/LaunchAgents/dev.zackwag.photosync.plist` |
 
-`brew uninstall --zap photosync` removes the agent, config, state and logs. The Keychain logins stay; delete them in Keychain Access.
+`brew uninstall --zap zackwag/tap/photosync` removes the agent, config, state and logs. The Keychain logins stay; delete them in Keychain Access.
 
 ## Building from source
 
